@@ -70,3 +70,22 @@ Before running this command locally, make sure the normal Django runtime is read
 - Migrations have been applied with `make migrate`.
 
 The smoke creates temporary transactional-message rows in the configured local database, sends three SES mailbox simulator messages, waits for SES to publish the related SNS/SQS events, runs the webhook worker path, and verifies delivery, bounce, and complaint effects in the database. SES can emit multiple notifications for one send, so the command drains SQS until the expected database effects are observed or the timeout expires.
+
+## Send-Speed Tests
+
+Every send-speed (throughput) test of the Relay SES sender goes to the SES
+mailbox simulator (`success@simulator.amazonses.com` and the other
+`@simulator.amazonses.com` addresses), never to real inboxes. Rule from
+Alexey, 2026-12-01; Hub intake `957a6c27`.
+
+Why the simulator:
+
+- SES throttles simulator sends to the account's maximum send rate, so the
+  test still shows the real throughput.
+- Simulator sends don't count toward the daily sending quota.
+- They never reach an inbox that Dapier watches, so a test can't trigger
+  automation loops (the 16 Nov 2026 incident cost about 60,000 Dapier runs).
+
+Do not use real subscriber lists, dev@, alexey@ or any watched mailbox as
+speed-test recipients. A speed test that needs real-inbox delivery is a
+separate, explicitly approved run.
