@@ -33,7 +33,7 @@ env:
 
 jobs:
   test:
-    runs-on: [self-hosted, contabo]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     env:
       SECRET_KEY: django-insecure-ci-only-not-for-deployment
     steps:
@@ -50,7 +50,7 @@ jobs:
         run: uv run pytest
 
   database-preflight-test:
-    runs-on: [self-hosted, contabo]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     env:
       SECRET_KEY: django-insecure-ci-only-not-for-deployment
     services:
@@ -76,7 +76,7 @@ jobs:
 
   build-and-push:
     needs: [test, database-preflight-test]
-    runs-on: [self-hosted, contabo]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     outputs:
       image_tag: ${{ steps.identity.outputs.version }}
       image_digest: ${{ steps.push.outputs.digest }}
@@ -136,7 +136,7 @@ jobs:
 
   deploy:
     needs: build-and-push
-    runs-on: [self-hosted, contabo]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     # DEV only (relay-dev, dev.relay.datatalks.club). Production promotion is
     # the separate, manually dispatched deploy-prod.yml workflow.
     environment: development

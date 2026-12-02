@@ -39,7 +39,7 @@ env:
 
 jobs:
   select:
-    runs-on: [self-hosted, contabo]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     outputs:
       image_tag: ${{ steps.resolve.outputs.image_tag }}
       source_sha: ${{ steps.resolve.outputs.source_sha }}
@@ -110,7 +110,7 @@ jobs:
 
   promote:
     needs: select
-    runs-on: [self-hosted, contabo]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     # The production GitHub environment carries the required reviewer, so a
     # dispatch only proceeds after a human approves it.
     environment: production

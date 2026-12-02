@@ -14,7 +14,7 @@ env:
 
 jobs:
   load:
-    runs-on: [self-hosted, contabo]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     environment: production
     if: github.ref == 'refs/heads/main'
     steps:
