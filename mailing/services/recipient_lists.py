@@ -276,7 +276,7 @@ def ancestor_list_defaults(list_key):
 
 
 def get_or_create_ancestor_list(scope_list, list_key):
-    recipient_list, _ = RecipientList.objects.get_or_create(
+    recipient_list, _ = RecipientList.objects.select_for_update(of=("self",), no_key=True).get_or_create(
         client=scope_list.client,
         audience=scope_list.audience,
         key=list_key,
@@ -287,6 +287,8 @@ def get_or_create_ancestor_list(scope_list, list_key):
 
 def upsert_cascade_memberships(recipient_list, member, *, touched_lists=None, ancestor_cache=None):
     reason = cascade_reason_for_member(recipient_list, member)
+    # Take each list lock before its membership locks, moving from the source
+    # toward the root. Count refreshes update these same list rows.
     for ancestor_key in ancestor_list_keys(recipient_list.key):
         if ancestor_cache is not None and ancestor_key in ancestor_cache:
             ancestor = ancestor_cache[ancestor_key]
@@ -298,7 +300,7 @@ def upsert_cascade_memberships(recipient_list, member, *, touched_lists=None, an
             if ancestor_cache is not None:
                 ancestor_cache[ancestor_key] = ancestor
         else:
-            ancestor = RecipientList.objects.filter(
+            ancestor = RecipientList.objects.select_for_update(of=("self",), no_key=True).filter(
                 client=recipient_list.client,
                 audience=recipient_list.audience,
                 key=ancestor_key,
@@ -307,9 +309,9 @@ def upsert_cascade_memberships(recipient_list, member, *, touched_lists=None, an
                 ancestor_cache[ancestor_key] = ancestor
         if ancestor is None:
             continue
-        ancestor_member = RecipientListMember.objects.filter(
+        ancestor_member = RecipientListMember.objects.select_for_update(of=("self",)).filter(
             recipient_list=ancestor,
-            contact=member.contact,
+            contact_id=member.contact_id,
         ).first()
         if ancestor_member is None:
             if not member.active:
@@ -320,7 +322,7 @@ def upsert_cascade_memberships(recipient_list, member, *, touched_lists=None, an
                 continue
             RecipientListMember.objects.create(
                 recipient_list=ancestor,
-                contact=member.contact,
+                contact_id=member.contact_id,
                 email=member.email,
                 source_object_key=f"{CASCADE_SOURCE_PREFIX}{member.contact_id}",
                 metadata={"membership_reasons": [reason]},
@@ -574,7 +576,7 @@ def remove_recipient_list_member_for_client(list_key, source_object_key, data, a
     source_object_key = validate_path_key(source_object_key, "source_object_key")
     scope = validate_recipient_list_scope(data, authenticated_client)
     defaults = validate_list_defaults(data, list_key)
-    recipient_list = RecipientList.objects.filter(
+    recipient_list = RecipientList.objects.select_for_update(of=("self",), no_key=True).filter(
         client=scope.client,
         audience=scope.audience,
         key=list_key,
@@ -586,7 +588,7 @@ def remove_recipient_list_member_for_client(list_key, source_object_key, data, a
             "removed": False,
         }
 
-    member = recipient_list.members.filter(source_object_key=source_object_key).first()
+    member = recipient_list.members.select_for_update(of=("self",)).filter(source_object_key=source_object_key).first()
     if member is None:
         refresh_recipient_list_counts(recipient_list)
         return {
@@ -625,7 +627,7 @@ def bulk_remove_recipient_list_members_for_client(list_key, data, authenticated_
     ]
     unique_keys = list(dict.fromkeys(validated_keys))
 
-    recipient_list = RecipientList.objects.filter(
+    recipient_list = RecipientList.objects.select_for_update(of=("self",), no_key=True).filter(
         client=scope.client,
         audience=scope.audience,
         key=list_key,
@@ -641,24 +643,21 @@ def bulk_remove_recipient_list_members_for_client(list_key, data, authenticated_
             "retained_active_count": 0,
         }
 
-    members_by_key = {
-        member.source_object_key: member
-        for member in recipient_list.members.select_related("contact").filter(source_object_key__in=unique_keys)
-    }
+    members = list(
+        recipient_list.members.select_for_update(of=("self",))
+        .filter(source_object_key__in=unique_keys)
+        .order_by("contact_id", "pk")
+    )
 
     now = timezone.now()
     touched_lists = {recipient_list.pk: recipient_list}
     ancestor_cache = {}
     removed_count = 0
     already_removed_count = 0
-    absent_count = 0
+    absent_count = len(unique_keys) - len(members)
     retained_active_count = 0
 
-    for source_object_key in unique_keys:
-        member = members_by_key.get(source_object_key)
-        if member is None:
-            absent_count += 1
-            continue
+    for member in members:
         if not member.active:
             already_removed_count += 1
             continue

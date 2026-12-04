@@ -1,7 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
+from queue import Queue
+from threading import Event
+from time import monotonic, sleep
 
 import pytest
 from django.core.management import call_command
+from django.db import connection, connections, transaction
 from django.urls import reverse
 from django.utils import timezone
 
@@ -1070,6 +1075,98 @@ def test_recipient_list_bulk_remove_preserves_inherited_reasons_and_deduplicates
 
     root_list = RecipientList.objects.get(key="<all>", client=api_client_record, audience=audience)
     assert root_list.active_member_count == 3
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="requires PostgreSQL row locks")
+@pytest.mark.parametrize("child_first", [True, False], ids=["child-first", "bulk-first"])
+def test_recipient_list_bulk_remove_serializes_with_child_cascade(audience, api_client_record, child_first):
+    parent_key = "course"
+    enrollment_key = "course:enrollment"
+    homework_key = "course:homework"
+    scope = {"audience": audience.slug, "client": api_client_record.slug}
+    member_data = {"email": "concurrent@example.com"}
+
+    def upsert(list_key, source_key, member):
+        return rl_service.upsert_recipient_list_member_for_client(
+            list_key, source_key, scope | {"member": member}, api_client_record
+        )
+
+    def add_homework():
+        return upsert(homework_key, "hw:1", member_data)
+
+    def bulk_remove():
+        return rl_service.bulk_remove_recipient_list_members_for_client(
+            parent_key, scope | {"source_object_keys": ["reg:1"]}, api_client_record
+        )
+
+    upsert(parent_key, "reg:1", member_data | {"metadata": {"waitlist": True}})
+    upsert(enrollment_key, "enrolled:1", member_data)
+
+    first, second = (add_homework, bulk_remove) if child_first else (bulk_remove, add_homework)
+    first_ready = Queue()
+    second_ready = Queue()
+    release_first = Event()
+
+    def run_first():
+        try:
+            with transaction.atomic():
+                result = first()
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    first_ready.put(cursor.fetchone()[0])
+                assert release_first.wait(15)
+            return result
+        finally:
+            connections.close_all()
+
+    def run_second():
+        try:
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute("SET LOCAL lock_timeout = '15s'")
+                    cursor.execute("SELECT pg_backend_pid()")
+                    second_ready.put(cursor.fetchone()[0])
+                return second()
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first_result = workers.submit(run_first)
+        try:
+            first_pid = first_ready.get(timeout=10)
+            second_result = workers.submit(run_second)
+            second_pid = second_ready.get(timeout=10)
+            deadline = monotonic() + 10
+            with connection.cursor() as cursor:
+                while monotonic() < deadline:
+                    cursor.execute("SELECT pg_blocking_pids(%s)", [second_pid])
+                    if first_pid in cursor.fetchone()[0]:
+                        break
+                    sleep(0.01)
+                else:
+                    pytest.fail("The second membership write did not wait for the first")
+        finally:
+            release_first.set()
+        bulk_result = (second_result if child_first else first_result).result()
+        (first_result if child_first else second_result).result()
+
+    assert bulk_result["removed_count"] == 1
+    assert bulk_result["retained_active_count"] == 1
+    parent = RecipientList.objects.get(key=parent_key)
+    member = parent.members.get(source_object_key="reg:1")
+    assert member.active
+    assert member.removed_at is None
+    assert member.metadata == {
+        "membership_reasons": [
+            {"list_key": enrollment_key, "source_object_key": "enrolled:1"},
+            {"list_key": homework_key, "source_object_key": "hw:1"},
+        ],
+    }
+    assert parent.member_count == parent.active_member_count == 1
+
+    root_list = RecipientList.objects.get(key="<all>", client=api_client_record, audience=audience)
+    assert root_list.member_count == root_list.active_member_count == 1
 
 
 def test_recipient_list_import_job_fetches_jsonl_and_updates_members(

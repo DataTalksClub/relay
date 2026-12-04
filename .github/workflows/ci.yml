@@ -52,3 +52,4 @@ jobs:
           mailing/tests/test_campaign_hard_stop.py
           mailing/tests/test_campaign_suppression_recheck.py
           mailing/tests/test_contact_search_domain.py
+          mailing/tests/test_client_api.py::test_recipient_list_bulk_remove_serializes_with_child_cascade
