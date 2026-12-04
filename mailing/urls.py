@@ -288,6 +288,11 @@ urlpatterns = [
         name="api_recipient_list_bulk_upsert",
     ),
     path(
+        "api/recipient-lists/<str:list_key>/members/bulk-remove",
+        views.api_recipient_list_bulk_remove,
+        name="api_recipient_list_bulk_remove",
+    ),
+    path(
         "api/recipient-lists/<str:list_key>/members/reconcile",
         views.api_recipient_list_reconcile,
         name="api_recipient_list_reconcile",

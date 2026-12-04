@@ -185,6 +185,7 @@ from mailing.services.public_lists import (
     request_public_signup,
 )
 from mailing.services.recipient_lists import (
+    bulk_remove_recipient_list_members_for_client,
     bulk_upsert_recipient_list_members_for_client,
     create_recipient_list_import_job_for_client,
     get_recipient_list_for_client,
@@ -2232,6 +2233,23 @@ def api_recipient_list_bulk_upsert(request, list_key):
 
     try:
         payload = bulk_upsert_recipient_list_members_for_client(list_key, json_request_body(request), client)
+    except ApiValidationError as exc:
+        return validation_error_response(exc)
+
+    return JsonResponse(payload, status=200)
+
+
+@csrf_exempt
+def api_recipient_list_bulk_remove(request, list_key):
+    if request.method != "POST":
+        return method_not_allowed_response(["POST"])
+
+    client, error_response = authenticate_api_request(request)
+    if error_response:
+        return error_response
+
+    try:
+        payload = bulk_remove_recipient_list_members_for_client(list_key, json_request_body(request), client)
     except ApiValidationError as exc:
         return validation_error_response(exc)
 

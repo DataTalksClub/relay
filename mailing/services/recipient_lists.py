@@ -28,6 +28,7 @@ ROOT_LIST_KEY = "<all>"
 CASCADE_SOURCE_PREFIX = "cascade-contact:"
 DEFAULT_IMPORT_FETCH_TIMEOUT = 30
 DEFAULT_IMPORT_MAX_BYTES = 50 * 1024 * 1024
+MAX_BULK_REMOVE_KEYS = 100
 
 
 def validate_path_key(value, field):
@@ -284,26 +285,38 @@ def get_or_create_ancestor_list(scope_list, list_key):
     return recipient_list
 
 
-def upsert_cascade_memberships(recipient_list, member):
+def upsert_cascade_memberships(recipient_list, member, *, touched_lists=None, ancestor_cache=None):
     reason = cascade_reason_for_member(recipient_list, member)
     for ancestor_key in ancestor_list_keys(recipient_list.key):
-        if member.active:
+        if ancestor_cache is not None and ancestor_key in ancestor_cache:
+            ancestor = ancestor_cache[ancestor_key]
+            if ancestor is None and member.active:
+                ancestor = get_or_create_ancestor_list(recipient_list, ancestor_key)
+                ancestor_cache[ancestor_key] = ancestor
+        elif member.active:
             ancestor = get_or_create_ancestor_list(recipient_list, ancestor_key)
+            if ancestor_cache is not None:
+                ancestor_cache[ancestor_key] = ancestor
         else:
             ancestor = RecipientList.objects.filter(
                 client=recipient_list.client,
                 audience=recipient_list.audience,
                 key=ancestor_key,
             ).first()
-            if ancestor is None:
-                continue
+            if ancestor_cache is not None:
+                ancestor_cache[ancestor_key] = ancestor
+        if ancestor is None:
+            continue
         ancestor_member = RecipientListMember.objects.filter(
             recipient_list=ancestor,
             contact=member.contact,
         ).first()
         if ancestor_member is None:
             if not member.active:
-                refresh_recipient_list_counts(ancestor)
+                if touched_lists is not None:
+                    touched_lists[ancestor.pk] = ancestor
+                else:
+                    refresh_recipient_list_counts(ancestor)
                 continue
             RecipientListMember.objects.create(
                 recipient_list=ancestor,
@@ -314,7 +327,10 @@ def upsert_cascade_memberships(recipient_list, member):
                 active=True,
                 removed_at=None,
             )
-            refresh_recipient_list_counts(ancestor)
+            if touched_lists is not None:
+                touched_lists[ancestor.pk] = ancestor
+            else:
+                refresh_recipient_list_counts(ancestor)
             continue
 
         metadata = ancestor_member.metadata if isinstance(ancestor_member.metadata, dict) else {}
@@ -341,7 +357,10 @@ def upsert_cascade_memberships(recipient_list, member):
         for field, value in updates.items():
             setattr(ancestor_member, field, value)
         ancestor_member.save(update_fields=[*updates.keys(), "updated_at"])
-        refresh_recipient_list_counts(ancestor)
+        if touched_lists is not None:
+            touched_lists[ancestor.pk] = ancestor
+        else:
+            refresh_recipient_list_counts(ancestor)
 
 
 def sync_member_to_mailchimp(recipient_list, member):
@@ -517,6 +536,38 @@ def upsert_recipient_list_member_for_client(list_key, source_object_key, data, a
     }
 
 
+def remove_recipient_list_member(
+    recipient_list,
+    member,
+    *,
+    now=None,
+    touched_lists=None,
+    ancestor_cache=None,
+):
+    """Remove direct membership while preserving inherited child cascade reasons."""
+    was_active = member.active
+    if member.active:
+        reasons = cascade_reasons(member.metadata)
+        if reasons:
+            member.metadata = {"membership_reasons": reasons}
+            member.removed_at = None
+        else:
+            member.active = False
+            member.removed_at = now or timezone.now()
+        member.save(update_fields=["active", "removed_at", "metadata", "updated_at"])
+        upsert_cascade_memberships(
+            recipient_list,
+            member,
+            touched_lists=touched_lists,
+            ancestor_cache=ancestor_cache,
+        )
+    if touched_lists is not None:
+        touched_lists[recipient_list.pk] = recipient_list
+    else:
+        refresh_recipient_list_counts(recipient_list)
+    return was_active
+
+
 @transaction.atomic
 def remove_recipient_list_member_for_client(list_key, source_object_key, data, authenticated_client):
     list_key = validate_path_key(list_key, "list_key")
@@ -544,23 +595,95 @@ def remove_recipient_list_member_for_client(list_key, source_object_key, data, a
             "removed": False,
         }
 
-    was_active = member.active
-    if member.active:
-        reasons = cascade_reasons(member.metadata)
-        if reasons:
-            member.metadata = {"membership_reasons": reasons}
-            member.removed_at = None
-        else:
-            member.active = False
-            member.removed_at = timezone.now()
-        member.save(update_fields=["active", "removed_at", "metadata", "updated_at"])
-        upsert_cascade_memberships(recipient_list, member)
-    refresh_recipient_list_counts(recipient_list)
+    was_active = remove_recipient_list_member(recipient_list, member)
     member.refresh_from_db()
     return {
         "recipient_list": recipient_list_payload(recipient_list),
         "member": recipient_list_member_payload(member),
         "removed": was_active,
+    }
+
+
+@transaction.atomic
+def bulk_remove_recipient_list_members_for_client(list_key, data, authenticated_client):
+    """Bulk-remove explicitly named member source keys with single-member semantics."""
+    list_key = validate_path_key(list_key, "list_key")
+    scope = validate_recipient_list_scope(data, authenticated_client)
+    defaults = validate_list_defaults(data, list_key)
+
+    raw_keys = data.get("source_object_keys")
+    if not isinstance(raw_keys, list):
+        raise ApiValidationError({"source_object_keys": "must_be_list"})
+    if not raw_keys:
+        raise ApiValidationError({"source_object_keys": "required"})
+    if len(raw_keys) > MAX_BULK_REMOVE_KEYS:
+        raise ApiValidationError({"source_object_keys": "too_many", "max": MAX_BULK_REMOVE_KEYS})
+
+    validated_keys = [
+        validate_path_key(raw_key, f"source_object_keys.{index}")
+        for index, raw_key in enumerate(raw_keys)
+    ]
+    unique_keys = list(dict.fromkeys(validated_keys))
+
+    recipient_list = RecipientList.objects.filter(
+        client=scope.client,
+        audience=scope.audience,
+        key=list_key,
+    ).first()
+    if recipient_list is None:
+        return {
+            "recipient_list": recipient_list_preview_payload(scope, list_key, defaults),
+            "requested_count": len(raw_keys),
+            "unique_count": len(unique_keys),
+            "removed_count": 0,
+            "already_removed_count": 0,
+            "absent_count": len(unique_keys),
+            "retained_active_count": 0,
+        }
+
+    members_by_key = {
+        member.source_object_key: member
+        for member in recipient_list.members.select_related("contact").filter(source_object_key__in=unique_keys)
+    }
+
+    now = timezone.now()
+    touched_lists = {recipient_list.pk: recipient_list}
+    ancestor_cache = {}
+    removed_count = 0
+    already_removed_count = 0
+    absent_count = 0
+    retained_active_count = 0
+
+    for source_object_key in unique_keys:
+        member = members_by_key.get(source_object_key)
+        if member is None:
+            absent_count += 1
+            continue
+        if not member.active:
+            already_removed_count += 1
+            continue
+        remove_recipient_list_member(
+            recipient_list,
+            member,
+            now=now,
+            touched_lists=touched_lists,
+            ancestor_cache=ancestor_cache,
+        )
+        removed_count += 1
+        if member.active:
+            retained_active_count += 1
+
+    for touched_list in touched_lists.values():
+        refresh_recipient_list_counts(touched_list)
+
+    return {
+        "recipient_list": recipient_list_payload(recipient_list),
+        "requested_count": len(raw_keys),
+        "unique_count": len(unique_keys),
+        "removed_count": removed_count,
+        "already_removed_count": already_removed_count,
+        "absent_count": absent_count,
+        "retained_active_count": retained_active_count,
     }
 
 

@@ -312,6 +312,7 @@ PUT /api/recipient-lists/{list_key}
 GET /api/recipient-lists/{list_key}
 PUT /api/recipient-lists/{list_key}/members/{source_object_key}
 POST /api/recipient-lists/{list_key}/members/bulk-upsert
+POST /api/recipient-lists/{list_key}/members/bulk-remove
 POST /api/recipient-lists/{list_key}/members/reconcile
 POST /api/recipient-lists/{list_key}/transactional-send
 ```
@@ -366,6 +367,8 @@ Bulk upsert accepts the same scope and list metadata plus a `members` array. It 
 ```
 
 Reconcile uses the provided member array as the current desired list. With `remove_absent=true`, existing members missing from the payload are marked removed instead of deleted. This gives CMP an idempotent backfill path for "everyone registered" and "everyone who submitted this homework/project" lists.
+
+Bulk remove (`POST /api/recipient-lists/{list_key}/members/bulk-remove`) accepts `audience`, `client`, and a nonempty `source_object_keys` array (up to 100 keys per request). It removes only the explicitly named keys using single-member removal semantics—preserving inherited child cascade reasons, unrelated list members, and existing contact statuses/consent—and returns aggregated counts (`requested_count`, `unique_count`, `removed_count`, `already_removed_count`, `absent_count`, `retained_active_count`).
 
 List transactional send creates one transactional message per active list member using a shared template and context. The caller must provide a base `idempotency_key`; Datamailer appends each member `source_object_key` so retrying the same list send does not duplicate per-member email.
 

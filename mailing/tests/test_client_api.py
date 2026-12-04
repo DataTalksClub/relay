@@ -35,6 +35,7 @@ from mailing.models import (
     TransactionalMessage,
     TransactionalMessageStatus,
 )
+from mailing.services import recipient_lists as rl_service
 from mailing.services.auth import authenticate_bearer_token, check_api_key, create_client_api_key
 from mailing.services.campaigns import snapshot_campaign_recipients
 from mailing.services.recipient_lists import process_recipient_list_import_job
@@ -816,6 +817,259 @@ def test_recipient_list_bulk_upsert_and_reconcile(client, audience, api_client_r
     removed = RecipientListMember.objects.get(source_object_key="registration:2")
     assert removed.active is False
     assert removed.removed_at is not None
+
+
+def test_recipient_list_bulk_remove_validation_and_missing_list(client, audience, api_client_record):
+    list_key = "course-waitlist:ml-zoomcamp-2026"
+    url = reverse("mailing:api_recipient_list_bulk_remove", args=[list_key])
+    base = {"audience": audience.slug, "client": api_client_record.slug}
+
+    assert client.post(url, data={**base, "source_object_keys": []}, content_type="application/json", **auth_headers()).status_code == 400
+    assert client.post(url, data={**base, "source_object_keys": "reg:1"}, content_type="application/json", **auth_headers()).status_code == 400
+    too_many = [f"reg:{i}" for i in range(101)]
+    too_many_resp = client.post(
+        url,
+        data={**base, "source_object_keys": too_many},
+        content_type="application/json",
+        **auth_headers(),
+    )
+    assert too_many_resp.status_code == 400
+    assert too_many_resp.json()["error"]["fields"]["source_object_keys"] == "too_many"
+
+    missing_resp = client.post(
+        url,
+        data={**base, "source_object_keys": ["reg:1", "reg:1", "reg:2"]},
+        content_type="application/json",
+        **auth_headers(),
+    )
+    assert missing_resp.status_code == 200
+    body = missing_resp.json()
+    assert body["requested_count"] == 3
+    assert body["unique_count"] == 2
+    assert body["removed_count"] == 0
+    assert body["already_removed_count"] == 0
+    assert body["absent_count"] == 2
+    assert body["retained_active_count"] == 0
+    assert RecipientList.objects.filter(key=list_key).exists() is False
+
+
+def test_recipient_list_bulk_remove_validates_all_keys_before_mutation_and_isolates_scope(
+    client,
+    audience,
+    api_client_record,
+    other_audience,
+    other_client,
+):
+    list_key = "course-waitlist:ml-zoomcamp-2026"
+    assert put_json(
+        client,
+        "mailing:api_recipient_list_member",
+        {
+            "audience": audience.slug,
+            "client": api_client_record.slug,
+            "list": {"type": "custom", "name": "Waitlist"},
+            "member": {"email": "one@example.com"},
+        },
+        list_key,
+        "reg:1",
+    ).status_code == 200
+    assert put_json(
+        client,
+        "mailing:api_recipient_list_member",
+        {
+            "audience": other_audience.slug,
+            "client": other_client.slug,
+            "list": {"type": "custom", "name": "Other Waitlist"},
+            "member": {"email": "other@example.com"},
+        },
+        list_key,
+        "reg:1",
+        raw_key="other-key",
+    ).status_code == 200
+
+    url = reverse("mailing:api_recipient_list_bulk_remove", args=[list_key])
+    bad_key_resp = client.post(
+        url,
+        data={
+            "audience": audience.slug,
+            "client": api_client_record.slug,
+            "source_object_keys": ["reg:1", "bad/key"],
+        },
+        content_type="application/json",
+        **auth_headers(),
+    )
+    assert bad_key_resp.status_code == 400
+    assert RecipientListMember.objects.get(recipient_list__client=api_client_record, source_object_key="reg:1").active is True
+
+    wrong_scope_resp = client.post(
+        url,
+        data={
+            "audience": other_audience.slug,
+            "client": other_client.slug,
+            "source_object_keys": ["reg:1"],
+        },
+        content_type="application/json",
+        **auth_headers(),
+    )
+    assert wrong_scope_resp.status_code == 403
+    assert RecipientListMember.objects.get(recipient_list__client=other_client, source_object_key="reg:1").active is True
+
+
+def test_recipient_list_bulk_remove_retry_safe_preserves_unrelated_and_consent(client, audience, api_client_record):
+    list_key = "course-waitlist:ml-zoomcamp-2026"
+    bulk_upsert_url = reverse("mailing:api_recipient_list_bulk_upsert", args=[list_key])
+    assert client.post(
+        bulk_upsert_url,
+        data={
+            "audience": audience.slug,
+            "client": api_client_record.slug,
+            "list": {"type": "custom", "name": "Waitlist"},
+            "members": [
+                {"source_object_key": "reg:1", "email": "one@example.com"},
+                {"source_object_key": "reg:2", "email": "two@example.com", "status": "removed"},
+                {"source_object_key": "reg:keep", "email": "keep@example.com"},
+            ],
+        },
+        content_type="application/json",
+        **auth_headers(),
+    ).status_code == 200
+
+    contact_one = Contact.objects.get(email="one@example.com")
+    sub = Subscription.objects.create(
+        contact=contact_one,
+        audience=audience,
+        client=api_client_record,
+        status=SubscriptionStatus.UNSUBSCRIBED,
+    )
+
+    url = reverse("mailing:api_recipient_list_bulk_remove", args=[list_key])
+    payload = {
+        "audience": audience.slug,
+        "client": api_client_record.slug,
+        "source_object_keys": ["reg:1", "reg:1", "reg:2", "reg:missing"],
+    }
+    first_resp = client.post(url, data=payload, content_type="application/json", **auth_headers())
+    assert first_resp.status_code == 200
+    first_body = first_resp.json()
+    assert first_body["requested_count"] == 4
+    assert first_body["unique_count"] == 3
+    assert first_body["removed_count"] == 1
+    assert first_body["already_removed_count"] == 1
+    assert first_body["absent_count"] == 1
+    assert first_body["retained_active_count"] == 0
+    assert first_body["recipient_list"]["member_count"] == 3
+    assert first_body["recipient_list"]["active_member_count"] == 1
+
+    assert RecipientListMember.objects.get(recipient_list__key=list_key, source_object_key="reg:keep").active is True
+    sub.refresh_from_db()
+    assert sub.status == SubscriptionStatus.UNSUBSCRIBED
+    assert TransactionalMessage.objects.count() == 0
+
+    retry_resp = client.post(url, data=payload, content_type="application/json", **auth_headers())
+    assert retry_resp.status_code == 200
+    retry_body = retry_resp.json()
+    assert retry_body["removed_count"] == 0
+    assert retry_body["already_removed_count"] == 2
+    assert retry_body["absent_count"] == 1
+    assert retry_body["retained_active_count"] == 0
+    assert retry_body["recipient_list"]["active_member_count"] == 1
+
+
+def test_recipient_list_bulk_remove_preserves_inherited_reasons_and_deduplicates_count_refreshes(
+    client,
+    audience,
+    api_client_record,
+    monkeypatch,
+):
+    parent_key = "ml-zoomcamp-2026"
+    child_hw_key = "ml-zoomcamp-2026:@e:@homework:homework-1"
+    child_proj_key = "ml-zoomcamp-2026:@e:@project:project-1"
+
+    assert client.post(
+        reverse("mailing:api_recipient_list_bulk_upsert", args=[parent_key]),
+        data={
+            "audience": audience.slug,
+            "client": api_client_record.slug,
+            "list": {"type": "registrants", "name": "ML Zoomcamp 2026"},
+            "members": [
+                {"source_object_key": "reg:1", "email": "inherited-hw@example.com", "metadata": {"waitlist": True}},
+                {"source_object_key": "reg:2", "email": "inherited-proj@example.com", "metadata": {"waitlist": True}},
+                {"source_object_key": "reg:3", "email": "direct-only@example.com", "metadata": {"waitlist": True}},
+                {"source_object_key": "reg:4", "email": "stay@example.com", "metadata": {"waitlist": True}},
+            ],
+        },
+        content_type="application/json",
+        **auth_headers(),
+    ).status_code == 200
+
+    assert put_json(
+        client,
+        "mailing:api_recipient_list_member",
+        {
+            "audience": audience.slug,
+            "client": api_client_record.slug,
+            "list": {"type": "homework_submitters", "name": "HW1"},
+            "member": {"email": "inherited-hw@example.com", "metadata": {"submission_id": 1}},
+        },
+        child_hw_key,
+        "hw:1",
+    ).status_code == 200
+    assert put_json(
+        client,
+        "mailing:api_recipient_list_member",
+        {
+            "audience": audience.slug,
+            "client": api_client_record.slug,
+            "list": {"type": "project_submitters", "name": "Proj1"},
+            "member": {"email": "inherited-proj@example.com", "metadata": {"submission_id": 2}},
+        },
+        child_proj_key,
+        "proj:2",
+    ).status_code == 200
+
+    refresh_calls = []
+    original_refresh = rl_service.refresh_recipient_list_counts
+
+    def spy_refresh(recipient_list):
+        refresh_calls.append(recipient_list.key)
+        return original_refresh(recipient_list)
+
+    monkeypatch.setattr(rl_service, "refresh_recipient_list_counts", spy_refresh)
+
+    resp = client.post(
+        reverse("mailing:api_recipient_list_bulk_remove", args=[parent_key]),
+        data={
+            "audience": audience.slug,
+            "client": api_client_record.slug,
+            "source_object_keys": ["reg:1", "reg:2", "reg:3"],
+        },
+        content_type="application/json",
+        **auth_headers(),
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["removed_count"] == 3
+    assert body["retained_active_count"] == 2
+    assert body["recipient_list"]["member_count"] == 4
+    assert body["recipient_list"]["active_member_count"] == 3
+
+    # Touched lists: parent_key and <all>, each refreshed once despite 3 removals.
+    assert sorted(refresh_calls) == ["<all>", parent_key]
+
+    m1 = RecipientListMember.objects.get(recipient_list__key=parent_key, source_object_key="reg:1")
+    assert m1.active is True
+    assert m1.metadata == {"membership_reasons": [{"list_key": child_hw_key, "source_object_key": "hw:1"}]}
+
+    m2 = RecipientListMember.objects.get(recipient_list__key=parent_key, source_object_key="reg:2")
+    assert m2.active is True
+    assert m2.metadata == {"membership_reasons": [{"list_key": child_proj_key, "source_object_key": "proj:2"}]}
+
+    m3 = RecipientListMember.objects.get(recipient_list__key=parent_key, source_object_key="reg:3")
+    assert m3.active is False
+    assert m3.removed_at is not None
+
+    root_list = RecipientList.objects.get(key="<all>", client=api_client_record, audience=audience)
+    assert root_list.active_member_count == 3
 
 
 def test_recipient_list_import_job_fetches_jsonl_and_updates_members(

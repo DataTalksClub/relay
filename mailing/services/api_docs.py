@@ -77,6 +77,7 @@ API_DOC_PATHS = {
     "mailing:api_recipient_list_members": "/api/recipient-lists/{list_key}/members",
     "mailing:api_recipient_list_member": "/api/recipient-lists/{list_key}/members/{source_object_key}",
     "mailing:api_recipient_list_bulk_upsert": "/api/recipient-lists/{list_key}/members/bulk-upsert",
+    "mailing:api_recipient_list_bulk_remove": "/api/recipient-lists/{list_key}/members/bulk-remove",
     "mailing:api_recipient_list_reconcile": "/api/recipient-lists/{list_key}/members/reconcile",
     "mailing:api_recipient_list_imports": "/api/recipient-lists/{list_key}/imports",
     "mailing:api_recipient_list_import": "/api/recipient-lists/{list_key}/imports/{job_id}",
@@ -842,6 +843,11 @@ def endpoint_groups():
                 ),
                 (
                     "POST",
+                    "/api/recipient-lists/{list_key}/members/bulk-remove",
+                    "Bulk remove explicitly named list members.",
+                ),
+                (
+                    "POST",
                     "/api/recipient-lists/{list_key}/members/reconcile",
                     "Replace list membership from a current source snapshot.",
                 ),
@@ -990,6 +996,10 @@ def route_path_map():
         ),
         API_DOC_PATHS["mailing:api_recipient_list_bulk_upsert"]: reverse(
             "mailing:api_recipient_list_bulk_upsert",
+            args=["ml-zoomcamp-2026"],
+        ),
+        API_DOC_PATHS["mailing:api_recipient_list_bulk_remove"]: reverse(
+            "mailing:api_recipient_list_bulk_remove",
             args=["ml-zoomcamp-2026"],
         ),
         API_DOC_PATHS["mailing:api_recipient_list_reconcile"]: reverse(
@@ -1700,6 +1710,24 @@ OPENAPI_SPEC = {
                 ),
             }
         },
+        "/api/recipient-lists/{list_key}/members/bulk-remove": {
+            "post": {
+                "tags": ["Recipient Lists"],
+                "summary": "Bulk remove recipient list members",
+                "description": (
+                    "Removes up to 100 explicitly named source_object_keys from the target list using "
+                    "single-member removal semantics (preserving inherited child cascade reasons and unrelated contacts)."
+                ),
+                "security": [{"BearerAuth": []}],
+                "parameters": [LIST_KEY_PARAM],
+                "requestBody": json_body("#/components/schemas/RecipientListBulkRemoveRequest"),
+                "responses": bearer_responses(
+                    json_response(
+                        "Bulk recipient list removal result", "#/components/schemas/RecipientListBulkRemoveResponse"
+                    )
+                ),
+            }
+        },
         "/api/recipient-lists/{list_key}/members/reconcile": {
             "post": {
                 "tags": ["Recipient Lists"],
@@ -2387,6 +2415,23 @@ OPENAPI_SPEC = {
                     },
                 ]
             },
+            "RecipientListBulkRemoveRequest": {
+                "allOf": [
+                    {"$ref": "#/components/schemas/ScopedMutationRequest"},
+                    {
+                        "type": "object",
+                        "required": ["source_object_keys"],
+                        "properties": {
+                            "source_object_keys": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 100,
+                                "items": {"type": "string", "maxLength": 255},
+                            },
+                        },
+                    },
+                ]
+            },
             "RecipientListReconcileRequest": {
                 "allOf": [
                     {"$ref": "#/components/schemas/RecipientListBulkUpsertRequest"},
@@ -2869,6 +2914,18 @@ OPENAPI_SPEC = {
                     "recipient_list": {"$ref": "#/components/schemas/RecipientList"},
                     "created_count": {"type": "integer"},
                     "updated_count": {"type": "integer"},
+                },
+            },
+            "RecipientListBulkRemoveResponse": {
+                "type": "object",
+                "properties": {
+                    "recipient_list": {"$ref": "#/components/schemas/RecipientList"},
+                    "requested_count": {"type": "integer"},
+                    "unique_count": {"type": "integer"},
+                    "removed_count": {"type": "integer"},
+                    "already_removed_count": {"type": "integer"},
+                    "absent_count": {"type": "integer"},
+                    "retained_active_count": {"type": "integer"},
                 },
             },
             "RecipientListReconcileResponse": {
