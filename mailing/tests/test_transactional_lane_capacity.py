@@ -24,7 +24,7 @@ def test_prod_compose_runs_at_least_ten_transactional_consumers():
     assert len(transactional) >= 10, transactional
     # The legacy "default" drain stays on exactly one consumer.
     assert [name for name, queues in lanes.items() if "default" in queues] == ["worker"]
-    # Campaign lane: 6 replicas share the global Postgres SES token bucket.
+    # Campaign lane: 8 replicas share the global Postgres SES token bucket.
     assert [name for name, queues in lanes.items() if "campaign" in queues] == [
         "campaign-worker",
         "campaign-worker-2",
@@ -32,4 +32,6 @@ def test_prod_compose_runs_at_least_ten_transactional_consumers():
         "campaign-worker-4",
         "campaign-worker-5",
         "campaign-worker-6",
+        "campaign-worker-7",
+        "campaign-worker-8",
     ]
