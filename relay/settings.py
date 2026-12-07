@@ -490,8 +490,8 @@ SES_LIMITER_DISCOVER_SES_QUOTA = bool_env("RELAY_SES_LIMITER_DISCOVER_SES_QUOTA"
 CAMPAIGN_EMAIL_BATCH_SIZE = int_env("RELAY_CAMPAIGN_EMAIL_BATCH_SIZE", default=500)
 # Smaller campaigns are split into at least this many batch tasks (each no smaller
 # than CAMPAIGN_MIN_BATCH_SIZE) so every campaign-worker replica sends: 2 per worker
-# for the 6 prod replicas. Campaign 321 (1,416 recipients) ran as 3 tasks at 500.
-CAMPAIGN_MIN_BATCH_TASKS = int_env("RELAY_CAMPAIGN_MIN_BATCH_TASKS", default=12)
+# for the 8 prod replicas. Campaign 321 (1,416 recipients) ran as 3 tasks at 500.
+CAMPAIGN_MIN_BATCH_TASKS = int_env("RELAY_CAMPAIGN_MIN_BATCH_TASKS", default=16)
 CAMPAIGN_MIN_BATCH_SIZE = int_env("RELAY_CAMPAIGN_MIN_BATCH_SIZE", default=50)
 # Send-now campaigns with more candidate contacts than this are queued by the
 # scheduler instead of inside the web request (statement/CLI timeouts).
@@ -503,7 +503,7 @@ CAMPAIGN_SYNC_QUEUE_MAX_RECIPIENTS = int_env("RELAY_CAMPAIGN_SYNC_QUEUE_MAX_RECI
 # tracking tokens, merge vars, List-Unsubscribe headers), so a bulk call would
 # still render per recipient while forcing a rewrite of per-recipient error
 # classification and duplicate guards. Raising concurrency keeps identical
-# delivery semantics. Prod runs 6 campaign workers x 22 (~130 in flight),
+# delivery semantics. Prod runs 8 campaign workers x 25 (~200 in flight),
 # which covers the 240/s account budget at ~500 ms per SES call.
 CAMPAIGN_SEND_CONCURRENCY = int_env("RELAY_CAMPAIGN_SEND_CONCURRENCY", default=32)
 # Claim-send-finalize (mailing.services.campaign_sender): rows claimed per UPDATE, how long a

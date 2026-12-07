@@ -130,13 +130,14 @@ def test_dev_worker_healthchecks_are_shell_file_age_checks():
 def test_production_worker_heartbeats_and_resource_budget():
     services = yaml.safe_load((Path(__file__).parents[2] / "deploy/coolify/docker-compose.staging.yml").read_text())["services"]
     workers = {name: service for name, service in services.items() if name != "web"}
-    assert len(workers) == 33
+    assert len(workers) == 35
     dev_services = yaml.safe_load((Path(__file__).parents[2] / "deploy/coolify/docker-compose.dev.yml").read_text())["services"]
     dev_workers = [service for name, service in dev_services.items() if name != "web"]
-    # Contabo has 16 vCPU: campaign ceilings now total 8 CPU (six live
+    # Contabo has 16 vCPU: campaign ceilings now total 10 CPU (eight live
     # workers x 1 CPU + one DEV x 2 CPU), while all other lane ceilings stay below 7 CPU.
-    # These are limits rather than reservations; idle lanes use near zero.
-    assert sum(float(service["cpus"]) for service in [*workers.values(), *dev_workers]) <= 15
+    # These are limits rather than reservations; idle lanes use near zero, and the
+    # campaign workers are SES-latency-bound at ~0.7 CPU each (Weekly #306 load proof).
+    assert sum(float(service["cpus"]) for service in [*workers.values(), *dev_workers]) <= 17
     other_workers = [s for name, s in workers.items() if not name.startswith("campaign-worker")]
     other_workers += [s for name, s in dev_services.items() if name != "web" and not name.startswith("campaign-worker")]
     assert sum(float(service["cpus"]) for service in other_workers) <= 7
