@@ -188,7 +188,8 @@ def test_preferences_get_query_and_time_budget(client, audience, api_client_reco
     params = {"email": "learner@example.com", "audience": audience.slug, "client": api_client_record.slug}
     headers = {"HTTP_AUTHORIZATION": f"Bearer {raw_key}"}
 
-    with _assert_max_queries(10):
+    # 10 + one indexed lookup for the audience/client unsubscribe flags.
+    with _assert_max_queries(11):
         response = client.get(url, params, **headers)
     assert response.status_code == 200
 

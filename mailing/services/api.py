@@ -1360,6 +1360,29 @@ def preferences_suppression_payload(contact):
     }
 
 
+def unsubscribe_flags(contact, scope):
+    """Audience-wide and calling-client unsubscribes, in one query.
+
+    Both hold at send time; a client deciding whether to push consent must
+    see them even before the contact has a subscription under that client.
+    """
+
+    unsubscribed = set()
+    if contact is not None:
+        unsubscribed = set(
+            Subscription.objects.filter(
+                Q(client__isnull=True) | Q(client=scope.client),
+                contact=contact,
+                audience=scope.audience,
+                status=SubscriptionStatus.UNSUBSCRIBED,
+            ).values_list("client_id", flat=True)
+        )
+    return {
+        "audience_unsubscribed": None in unsubscribed,
+        "client_unsubscribed": scope.client.id in unsubscribed,
+    }
+
+
 def get_contact_preferences_for_client(data, authenticated_client):
     scope = validate_contact_scope(data, authenticated_client)
     requested_tags = category_tag_list(data.get("category_tags"))
@@ -1386,23 +1409,7 @@ def get_contact_preferences_for_client(data, authenticated_client):
             for tag in requested_tags
         ],
         **preferences_suppression_payload(contact),
-        # An audience-wide unsubscribe holds for every client of the audience at
-        # send time; a client deciding whether to push consent must see it even
-        # when the contact has no subscription row under that client yet.
-        "audience_unsubscribed": contact is not None
-        and Subscription.objects.filter(
-            contact=contact,
-            audience=scope.audience,
-            client__isnull=True,
-            status=SubscriptionStatus.UNSUBSCRIBED,
-        ).exists(),
-        "client_unsubscribed": contact is not None
-        and Subscription.objects.filter(
-            contact=contact,
-            audience=scope.audience,
-            client=scope.client,
-            status=SubscriptionStatus.UNSUBSCRIBED,
-        ).exists(),
+        **unsubscribe_flags(contact, scope),
     }
 
 
