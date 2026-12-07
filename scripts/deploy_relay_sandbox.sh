@@ -157,7 +157,6 @@ DEFAULT_FROM_EMAIL=DataTalksClub Relay <relay@dtcdev.click>
 AWS_SES_REGION=us-east-1
 AWS_SES_CONFIGURATION_SET=datamailer-sandbox
 RELAY_API_DOCS_BASE_URL=https://relay.dtcdev.click
-RELAY_SES_MAX_SEND_RATE=14
 RELAY_BOOTSTRAP_API_KEY=relay_${api_public_id}_${api_secret}
 TASKDECK_STATUS_TOKEN=${status_token}
 RELAY_REQUIRE_TASK_ROLES=True
@@ -227,7 +226,6 @@ if [[ "$environment" == sandbox ]]; then
   set_runtime_value DEFAULT_FROM_EMAIL 'DataTalksClub Relay <relay@dtcdev.click>'
   set_runtime_value AWS_SES_REGION us-east-1
   set_runtime_value AWS_SES_CONFIGURATION_SET datamailer-sandbox
-  set_runtime_value RELAY_SES_MAX_SEND_RATE 14
   set_runtime_value RELAY_PUBLIC_LISTS 'pocketshell org=pocketshell client=pocketshell audience=pocketshell category=newsletter template=confirm-signup confirm_base=https://pocketshell.io/'
   set_runtime_value RELAY_PUBLIC_SUBSCRIBE_ORIGINS 'https://pocketshell.io,https://www.pocketshell.io,http://localhost:4000,http://127.0.0.1:4000'
 elif [[ "$environment" == development ]]; then

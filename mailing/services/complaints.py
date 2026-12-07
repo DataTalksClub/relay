@@ -21,6 +21,15 @@ COMPLAINT_ALERT_ACTION = "monitor.complaint_rate.reported"
 COMPLAINT_QUERY_TIMEOUT_MS = 5000
 RECENT_LIMIT = 50
 RATE_LOOKBACK_DAYS = 30
+# A campaign updated recently in a sendable state means a bulk send may be
+# running right now (refresh_campaign_send_counts touches updated_at after
+# every batch). The per-campaign sent aggregate below scans every recipient
+# of every complained-about campaign; during a 150k send that scan timed out
+# (statement timeout) and took down the scheduler loop and the dashboard with
+# it (Weekly #306, campaign 352). Skip the aggregate while a send is plausibly
+# active: complaint alerts resume on the next scheduler pass after the send
+# settles, and no complaint is lost (EmailEvents keep arriving).
+ACTIVE_SEND_RECENCY_HOURS = 2
 
 
 @dataclass(frozen=True)
@@ -80,7 +89,29 @@ def recent_complaints(client=None, *, limit=RECENT_LIMIT) -> list[ComplaintRow]:
     ]
 
 
+def _active_send_running(*, now=None) -> bool:
+    """True when a campaign send may be running right now (cheap EXISTS check).
+
+    Only campaigns in a sendable state touched within ACTIVE_SEND_RECENCY_HOURS
+    count: stale ``sending`` rows (e.g. small campaigns stuck since November)
+    must not suppress complaint reporting forever.
+    """
+    from mailing.models import CampaignStatus  # noqa: PLC0415 - avoid import cycle
+
+    now = now or timezone.now()
+    return Campaign.objects.filter(
+        status__in=[CampaignStatus.QUEUED, CampaignStatus.SENDING],
+        updated_at__gte=now - timedelta(hours=ACTIVE_SEND_RECENCY_HOURS),
+    ).exists()
+
+
 def campaign_complaint_rates(client=None, *, days=RATE_LOOKBACK_DAYS) -> list[CampaignComplaintRate]:
+    # Skip the heavy per-campaign sent aggregate while a bulk send is running
+    # (see ACTIVE_SEND_RECENCY_HOURS): during a large send this query timed
+    # out and restarted the scheduler loop. Complaint events are still stored;
+    # the rates are recomputed once the send settles.
+    if _active_send_running():
+        return []
     since = timezone.now() - timedelta(days=days)
     with _bounded_queries():
         complaints = dict(

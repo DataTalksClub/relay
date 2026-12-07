@@ -263,7 +263,7 @@ services:
     mem_limit: 1g
     environment:
       RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "16"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "22"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]
@@ -282,7 +282,7 @@ services:
     mem_limit: 1g
     environment:
       RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "16"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "22"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]
@@ -301,7 +301,7 @@ services:
     mem_limit: 1g
     environment:
       RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "16"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "22"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]
@@ -320,7 +320,7 @@ services:
     mem_limit: 1g
     environment:
       RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "16"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "22"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]
@@ -339,7 +339,7 @@ services:
     mem_limit: 1g
     environment:
       RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "16"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "22"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]
@@ -358,7 +358,7 @@ services:
     mem_limit: 1g
     environment:
       RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "16"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "22"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]

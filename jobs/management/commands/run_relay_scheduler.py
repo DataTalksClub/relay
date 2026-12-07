@@ -1,4 +1,7 @@
+import logging
+
 from django.core.management.base import BaseCommand
+from django.db import DatabaseError
 
 from jobs.scheduling import run_due_schedules
 from jobs.services import (
@@ -23,6 +26,8 @@ from mailing.services.transactional_reliability import alert_stuck_transactional
 # exited scheduler leaves a stale heartbeat while the container looks
 # healthy, which is exactly the invisible stall the watchdog watches for.
 # Retry/backoff policy: mailing.db_retry.run_loop_iteration.
+
+logger = logging.getLogger(__name__)
 
 
 class Command(BaseCommand):
@@ -49,7 +54,14 @@ class Command(BaseCommand):
         alert_stuck_transactional_messages()
         check_transactional_health()
         check_ses_delivery_gap()
-        check_complaint_rate()
+        # Monitoring must never take down the loop: a complaint aggregate that
+        # hits a statement timeout during a large send used to propagate out
+        # of the pass, kill the scheduler process, and restart the container
+        # (Weekly #306). Log loudly and keep the heartbeat instead.
+        try:
+            check_complaint_rate()
+        except DatabaseError:
+            logger.exception("relay_scheduler_complaint_rate_skipped")
         check_queue_age()
         # The one liveness signal this loop has. Written on every pass,
         # including the empty ones, because "nothing to do" and "not

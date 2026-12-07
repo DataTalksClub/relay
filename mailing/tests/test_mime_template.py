@@ -251,7 +251,7 @@ class _CapturingSes:
     PUBLIC_BASE_URL="https://mail.example.com",
     DEFAULT_FROM_EMAIL="newsletter@example.com",
     AWS_SES_CONFIGURATION_SET="",
-    SES_MAX_SEND_RATE_PER_SECOND=0,
+    SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND=0,
 )
 def test_batch_builds_mime_once_and_sends_personalized_copies(newsletter, monkeypatch):
     html_body, text_body = newsletter
@@ -286,7 +286,7 @@ def test_batch_builds_mime_once_and_sends_personalized_copies(newsletter, monkey
     PUBLIC_BASE_URL="https://mail.example.com",
     DEFAULT_FROM_EMAIL="newsletter@example.com",
     AWS_SES_CONFIGURATION_SET="",
-    SES_MAX_SEND_RATE_PER_SECOND=0,
+    SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND=0,
     RELAY_MIME_TEMPLATE_ENABLED=False,
 )
 def test_flag_off_uses_per_message_builder(monkeypatch):
@@ -309,7 +309,7 @@ def test_flag_off_uses_per_message_builder(monkeypatch):
     PUBLIC_BASE_URL="https://mail.example.com",
     DEFAULT_FROM_EMAIL="newsletter@example.com",
     AWS_SES_CONFIGURATION_SET="",
-    SES_MAX_SEND_RATE_PER_SECOND=0,
+    SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND=0,
 )
 def test_build_failure_falls_back_to_per_message_builder(monkeypatch, caplog):
     campaign, payload = _batch_fixture(2)
@@ -332,7 +332,7 @@ def test_build_failure_falls_back_to_per_message_builder(monkeypatch, caplog):
     PUBLIC_BASE_URL="https://mail.example.com",
     DEFAULT_FROM_EMAIL="newsletter@example.com",
     AWS_SES_CONFIGURATION_SET="",
-    SES_MAX_SEND_RATE_PER_SECOND=0,
+    SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND=0,
 )
 def test_crlf_recipient_email_fails_loudly_without_ses_call():
     campaign, payload = _batch_fixture(1)

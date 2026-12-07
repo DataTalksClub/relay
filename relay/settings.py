@@ -482,9 +482,9 @@ SES_LIMITER_MIN_RATE_PER_SECOND = float_env("RELAY_SES_LIMITER_MIN_RATE_PER_SECO
 # Best-effort clamp of the budget to the SES MaxSendRate (cached 5 min).
 # Disabled automatically under test runners (settings.TESTING).
 SES_LIMITER_DISCOVER_SES_QUOTA = bool_env("RELAY_SES_LIMITER_DISCOVER_SES_QUOTA", default=True)
-# Legacy per-process pacer name, kept for display/tests compat; the global
-# bucket above is the enforcing limiter. Prefer RELAY_SES_ACCOUNT_MAX_SEND_RATE.
-SES_MAX_SEND_RATE_PER_SECOND = float_env("RELAY_SES_MAX_SEND_RATE", default=10.0)
+# The legacy RELAY_SES_MAX_SEND_RATE env is retired: the global account bucket
+# above (RELAY_SES_ACCOUNT_MAX_SEND_RATE) is the only enforcing limiter.
+# (Removed 2026-12-07; it was already unread by every send path.)
 # 100-message batches spent ~15% of their time in fixed per-batch overhead (thread +
 # DB connection setup, last SES call tail); 500 reaches the limiter rate.
 CAMPAIGN_EMAIL_BATCH_SIZE = int_env("RELAY_CAMPAIGN_EMAIL_BATCH_SIZE", default=500)
@@ -496,13 +496,23 @@ CAMPAIGN_MIN_BATCH_SIZE = int_env("RELAY_CAMPAIGN_MIN_BATCH_SIZE", default=50)
 # Send-now campaigns with more candidate contacts than this are queued by the
 # scheduler instead of inside the web request (statement/CLI timeouts).
 CAMPAIGN_SYNC_QUEUE_MAX_RECIPIENTS = int_env("RELAY_CAMPAIGN_SYNC_QUEUE_MAX_RECIPIENTS", default=10000)
-# SES calls in flight per batch worker. ~20-25 per worker across 3 campaign
-# workers (~60-72 in flight) saturate 240/s at ~240 ms per SES call.
+# SES calls in flight per batch worker. Measured (fake SES, 240 ms/call,
+# limiter off, pool 6): 16 threads x chunk 5 -> ~56/s per process,
+# 22 x chunk 20 -> ~79/s, 24 x chunk 20 -> ~81/s, 32 x chunk 20 -> ~107/s.
+# SendBulkEmail was rejected: every message is personalized MIME (per-recipient
+# tracking tokens, merge vars, List-Unsubscribe headers), so a bulk call would
+# still render per recipient while forcing a rewrite of per-recipient error
+# classification and duplicate guards. Raising concurrency keeps identical
+# delivery semantics. Prod runs 6 campaign workers x 22 (~130 in flight),
+# which covers the 240/s account budget at ~500 ms per SES call.
 CAMPAIGN_SEND_CONCURRENCY = int_env("RELAY_CAMPAIGN_SEND_CONCURRENCY", default=32)
 # Claim-send-finalize (mailing.services.campaign_sender): rows claimed per UPDATE, how long a
 # SENDING claim may live before it becomes UNKNOWN, and how long a SIGTERM drain waits for
-# in-flight SES calls (keep below the Docker stop timeout).
-CAMPAIGN_CLAIM_CHUNK = int_env("RELAY_CAMPAIGN_CLAIM_CHUNK", default=5)
+# in-flight SES calls (keep below the Docker stop timeout). Chunk 20 claims a
+# 500-recipient batch in 25 transactions instead of 100: fewer claim commits,
+# less lock_sql_ms per email at the same duplicate-protection granularity
+# (Weekly #306: p50 lock_sql_ms ~950 ms at chunk 5).
+CAMPAIGN_CLAIM_CHUNK = int_env("RELAY_CAMPAIGN_CLAIM_CHUNK", default=20)
 CAMPAIGN_SEND_LEASE_SECONDS = int_env("RELAY_CAMPAIGN_SEND_LEASE_SECONDS", default=600)
 CAMPAIGN_SEND_DRAIN_SECONDS = int_env("RELAY_CAMPAIGN_SEND_DRAIN_SECONDS", default=25)
 # MIME build once per batch (mailing.mime_template) with per-recipient byte

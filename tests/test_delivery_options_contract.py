@@ -35,7 +35,7 @@ def forbidden_network(*args, **kwargs):
 @pytest.fixture(autouse=True)
 def offline(monkeypatch, settings):
     monkeypatch.setattr(socket.socket, "connect", forbidden_network)
-    settings.SES_MAX_SEND_RATE = 0
+    settings.SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND = 0
     settings.AWS_SES_CONFIGURATION_SET = "synthetic-config"
 
 

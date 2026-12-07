@@ -121,3 +121,20 @@ def test_a_permanent_error_raises_without_retry(monkeypatch):
     with pytest.raises(OperationalError, match="does not exist"):
         _run_patched(patches, once=True)
     assert sleeps == []
+
+
+def test_complaint_rate_statement_timeout_does_not_kill_pass(monkeypatch):
+    """Monitoring must never restart the scheduler: a complaint aggregate that
+    hits a statement timeout during a large send (Weekly #306) is skipped with
+    an error log, and the pass still records its heartbeat."""
+    monkeypatch.setattr(db_retry, "sleep", lambda seconds: None)
+    patches = _patched_pass()
+    patches.append(
+        patch(
+            "jobs.management.commands.run_relay_scheduler.check_complaint_rate",
+            side_effect=OperationalError("canceling statement due to statement timeout"),
+        )
+    )
+    _run_patched(patches, once=True)
+
+    assert SchedulerHeartbeat.objects.count() == 1

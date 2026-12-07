@@ -1,3 +1,4 @@
+from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
@@ -51,6 +52,26 @@ def test_recent_and_rates(campaign):
     assert [(r.recipient, r.campaign_id, r.complaint_type) for r in rows] == [("a@example.com", campaign.id, "abuse")]
     (rate,) = campaign_complaint_rates()
     assert (rate.complaints, rate.sent, rate.rate_display, rate.over_threshold) == (1, 1000, "0.100%", False)
+
+
+def test_rates_skipped_while_send_active_and_resume_after(campaign):
+    """During a large send the sent aggregate times out (Weekly #306): skip it
+    while a campaign is actively sending, recompute once the send settles.
+    A stale ``sending`` row (stuck weeks ago) must not suppress reporting."""
+    add_sent(campaign, 1000)
+    add_complaint(campaign, "a@example.com")
+    assert len(campaign_complaint_rates()) == 1
+    active = Campaign.objects.create(
+        audience=campaign.audience, client=campaign.client, subject="Sending",
+        status="sending", html_body="<p>x</p>", text_body="x",
+    )
+    assert campaign_complaint_rates() == []
+    assert check_complaint_rate() == []
+    # A stale stuck row (e.g. small campaigns stranded in sending) is not an
+    # active send: reporting resumes.
+    Campaign.objects.filter(pk=active.pk).update(updated_at=timezone.now() - timedelta(hours=3))
+    (rate,) = campaign_complaint_rates()
+    assert (rate.complaints, rate.sent) == (1, 1000)
 
 
 def test_alert_only_above_threshold_and_once(campaign):
