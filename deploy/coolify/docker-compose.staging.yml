@@ -255,15 +255,15 @@ services:
     # claimed with SELECT ... FOR UPDATE SKIP LOCKED, recipient rows are
     # claimed atomically, and the SES rate limiter is the shared Postgres
     # token bucket (RELAY_SES_ACCOUNT_MAX_SEND_RATE=240 aggregate).
-    # 8 processes x 1.0 CPU x 3 PG sockets = 8.0 CPU / 24 PG sockets total.
+    # 8 processes x 1.0 CPU x 6 PG sockets = 8.0 CPU / 48 PG sockets total.
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
     cpus: "1.0"
     mem_limit: 1g
     environment:
-      RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "25"
+      RELAY_DB_POOL_MAX_SIZE: "6"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "32"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]
@@ -281,8 +281,8 @@ services:
     cpus: "1.0"
     mem_limit: 1g
     environment:
-      RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "25"
+      RELAY_DB_POOL_MAX_SIZE: "6"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "32"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]
@@ -300,8 +300,8 @@ services:
     cpus: "1.0"
     mem_limit: 1g
     environment:
-      RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "25"
+      RELAY_DB_POOL_MAX_SIZE: "6"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "32"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]
@@ -319,8 +319,8 @@ services:
     cpus: "1.0"
     mem_limit: 1g
     environment:
-      RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "25"
+      RELAY_DB_POOL_MAX_SIZE: "6"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "32"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]
@@ -338,8 +338,8 @@ services:
     cpus: "1.0"
     mem_limit: 1g
     environment:
-      RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "25"
+      RELAY_DB_POOL_MAX_SIZE: "6"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "32"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]
@@ -357,8 +357,8 @@ services:
     cpus: "1.0"
     mem_limit: 1g
     environment:
-      RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "25"
+      RELAY_DB_POOL_MAX_SIZE: "6"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "32"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]
@@ -376,8 +376,8 @@ services:
     cpus: "1.0"
     mem_limit: 1g
     environment:
-      RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "25"
+      RELAY_DB_POOL_MAX_SIZE: "6"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "32"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]
@@ -395,8 +395,8 @@ services:
     cpus: "1.0"
     mem_limit: 1g
     environment:
-      RELAY_DB_POOL_MAX_SIZE: "3"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "25"
+      RELAY_DB_POOL_MAX_SIZE: "6"
+      RELAY_CAMPAIGN_SEND_CONCURRENCY: "32"
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]
     healthcheck:
       test: ["CMD-SHELL", "test $$(($$(date +%s) - $$(stat -c %Y /tmp/relay-db-heartbeat))) -lt 105"]

@@ -503,17 +503,19 @@ CAMPAIGN_SYNC_QUEUE_MAX_RECIPIENTS = int_env("RELAY_CAMPAIGN_SYNC_QUEUE_MAX_RECI
 # tracking tokens, merge vars, List-Unsubscribe headers), so a bulk call would
 # still render per recipient while forcing a rewrite of per-recipient error
 # classification and duplicate guards. Raising concurrency keeps identical
-# delivery semantics. Prod runs 8 campaign workers x 25 (~200 in flight),
-# which covers the 240/s account budget at ~500 ms per SES call.
+# delivery semantics. Prod runs 8 campaign workers x 32 (~256 in flight),
+# which covers the 240/s account budget at ~500 ms per SES call (Weekly #306
+# load proofs 358/359 held ~130/s at 8x25/pool 3; pool queueing and claim
+# commits were the remaining per-email cost).
 CAMPAIGN_SEND_CONCURRENCY = int_env("RELAY_CAMPAIGN_SEND_CONCURRENCY", default=32)
 # Claim-send-finalize (mailing.services.campaign_sender): rows claimed per UPDATE, how long a
 # SENDING claim may live before it becomes UNKNOWN, and how long a SIGTERM drain waits for
-# in-flight SES calls (keep below the Docker stop timeout). Chunk 50 claims a
-# 500-recipient batch in 10 transactions instead of 100: fewer claim commits,
+# in-flight SES calls (keep below the Docker stop timeout). Chunk 100 claims a
+# 500-recipient batch in 5 transactions instead of 10: fewer claim commits,
 # less lock_sql_ms per email at the same duplicate-protection granularity
-# (Weekly #306: p50 lock_sql_ms ~950 ms at chunk 5, ~140 ms at chunk 20 under
-# 8x25 contention; the remaining cost is pool queueing and the hot bucket row).
-CAMPAIGN_CLAIM_CHUNK = int_env("RELAY_CAMPAIGN_CLAIM_CHUNK", default=50)
+# (Weekly #306: p50 lock_sql_ms ~950 ms at chunk 5, ~140 ms at chunk 20, ~85-218 ms
+# at chunk 50 under 8x25 contention; the remaining cost is pool queueing and the hot bucket row).
+CAMPAIGN_CLAIM_CHUNK = int_env("RELAY_CAMPAIGN_CLAIM_CHUNK", default=100)
 CAMPAIGN_SEND_LEASE_SECONDS = int_env("RELAY_CAMPAIGN_SEND_LEASE_SECONDS", default=600)
 CAMPAIGN_SEND_DRAIN_SECONDS = int_env("RELAY_CAMPAIGN_SEND_DRAIN_SECONDS", default=25)
 # MIME build once per batch (mailing.mime_template) with per-recipient byte
