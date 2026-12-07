@@ -144,7 +144,8 @@ def test_production_worker_heartbeats_and_resource_budget():
     for name, service in workers.items():
         assert service["mem_limit"] == ("1g" if name.startswith("campaign-worker") else "512m")
         if name.startswith("campaign-worker"):
-            assert service["environment"]["RELAY_DB_POOL_MAX_SIZE"] == "3"
+            assert service["environment"]["RELAY_DB_POOL_MAX_SIZE"] == "6"
+            assert service["environment"]["RELAY_CAMPAIGN_SEND_CONCURRENCY"] == "32"
         probe = " ".join(service["healthcheck"]["test"])
         assert "stat -c %Y /tmp/relay-db-heartbeat" in probe
         assert "worker_healthcheck" not in probe
