@@ -1396,6 +1396,13 @@ def get_contact_preferences_for_client(data, authenticated_client):
             client__isnull=True,
             status=SubscriptionStatus.UNSUBSCRIBED,
         ).exists(),
+        "client_unsubscribed": contact is not None
+        and Subscription.objects.filter(
+            contact=contact,
+            audience=scope.audience,
+            client=scope.client,
+            status=SubscriptionStatus.UNSUBSCRIBED,
+        ).exists(),
     }
 
 

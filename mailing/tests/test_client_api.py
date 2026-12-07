@@ -1443,7 +1443,12 @@ def test_contact_preferences_expose_audience_unsubscribe_without_client_row(clie
     assert read("gone@example.com")["audience_unsubscribed"] is True
     assert read("fresh@example.com")["audience_unsubscribed"] is False
     assert read("nobody@example.com")["audience_unsubscribed"] is False
+    assert read("gone@example.com")["client_unsubscribed"] is False
     assert not Subscription.objects.filter(client=api_client_record).exists()
+    Subscription.objects.create(
+        contact=gone, audience=audience, client=api_client_record, status=SubscriptionStatus.UNSUBSCRIBED
+    )
+    assert read("gone@example.com")["client_unsubscribed"] is True
 
 
 def test_contact_preferences_reject_enabling_suppressed_contact(client, audience, api_client_record):

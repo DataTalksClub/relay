@@ -156,8 +156,8 @@ suppressed by the category check.
 
 `GET /api/contacts/preferences` also returns the contact's suppression
 (`global_unsubscribed`, `suppressed`, `suppression_reasons`) and
-`audience_unsubscribed`: true when the contact unsubscribed from the whole
-audience. Both hold at send time for every client of the audience, so a
+`audience_unsubscribed` (the contact unsubscribed from the whole audience)
+and `client_unsubscribed` (the contact unsubscribed from the calling client). Both hold at send time for every client of the audience, so a
 client deciding whether to push consent can see them even before the contact
 has a subscription under that client.
 
