@@ -73,7 +73,12 @@ ACCOUNT_QUOTA_CACHE_SECONDS = 300.0
 # Short-lived in-process bulk token lease to avoid per-message Postgres row
 # contention across high-concurrency sender threads while preserving the global
 # Postgres budget, transactional reserve, and AIMD throttling feedback.
-_BULK_LEASE_TTL_SECONDS = 0.25
+# Lease sizing: at the 240/s account budget with 8 campaign workers, a 48-token
+# 1 s lease means each process hits the shared bucket row about twice a second
+# (~16 UPDATEs/s total) instead of on every message (~200/s); grants never
+# exceed the bucket refill, and a crashed process only loses its in-memory
+# tokens (under-send, never over-send).
+_BULK_LEASE_TTL_SECONDS = 1.0
 _bulk_lease_lock = threading.Lock()
 _bulk_leases = {}
 
@@ -283,7 +288,7 @@ def acquire_ses_permit(*, cost=1, kind=BULK, timeout=None, key=None):
         return
     bucket = key or bucket_key()
     deadline = time.monotonic() + (config["timeout"] if timeout is None else max(0.0, timeout))
-    lease_max = min(12, int(config["base_rate"] // 20)) if (kind == BULK and cost == 1 and timeout is None) else 1
+    lease_max = min(48, int(config["base_rate"] // 5)) if (kind == BULK and cost == 1 and timeout is None) else 1
     if lease_max > 1:
         if _take_leased_token(bucket, config["base_rate"]):
             return
