@@ -115,7 +115,13 @@ def normalize_submission(data, client) -> Submission:
 
     task_payload = _normalize_task_payload(task_type, data, client, errors)
     if errors:
-        raise ApiValidationError(errors)
+        message = None
+        if errors.get("url") == "origin_not_configured":
+            message = (
+                "Client webhook allowed origins are not configured; "
+                "run set_client_webhook_contract."
+            )
+        raise ApiValidationError(errors, message=message)
 
     canonical = {
         "type": task_type,

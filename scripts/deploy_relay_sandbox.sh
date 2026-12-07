@@ -431,6 +431,13 @@ elif [[ "$environment" == development ]]; then
     --organization datatalksclub \
     --client dtc-courses \
     --name development-deployment
+  run_app python manage.py set_client_webhook_contract dtc-courses \
+    --organization datatalksclub \
+    --origin https://dev.datatalks.club
+  run_app python manage.py set_client_webhook_contract dtc-courses \
+    --organization datatalksclub \
+    --origin https://dev.datatalks.club \
+    --check
 else
   bash "$app_dir/scripts/provision_production_tenant.sh"
 fi

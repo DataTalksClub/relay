@@ -1654,15 +1654,13 @@ def json_request_body(request):
 
 
 def validation_error_response(exc):
-    response = JsonResponse(
-        {
-            "error": {
-                "code": "validation_error",
-                "fields": exc.errors,
-            }
-        },
-        status=exc.status_code,
-    )
+    error_payload = {
+        "code": "validation_error",
+        "fields": exc.errors,
+    }
+    if exc.message:
+        error_payload["message"] = exc.message
+    response = JsonResponse({"error": error_payload}, status=exc.status_code)
     # Missing templates/versions are expected integration outcomes with the
     # HTTP contract unchanged, but each one is a lost client email: mark the
     # response so the monitor counts it in errors and as its own alert class.

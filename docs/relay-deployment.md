@@ -202,12 +202,13 @@ printed, committed, or pasted into chat:
    `provision_client_api_key --organization datatalksclub --client
    dtc-courses --name <name> --raw-key-env <env>`; either way, exactly one
    key value must match on both sides.
-2. On the dev host, set the website client row's webhook contract to the
-   website's values (Django shell; no management command owns these
-   fields):
-   `relay_webhook_allowed_origins` must include
-   `https://dev.datatalks.club`, and `relay_webhook_signing_secret` must
-   equal the website's `RELAY_WEBHOOK_SECRET`.
+2. On the dev host, `deploy_relay_sandbox.sh --environment development`
+   runs `set_client_webhook_contract` to set `relay_webhook_allowed_origins`
+   to `https://dev.datatalks.club`. If the webhook signing secret also needs
+   to be set or rotated from an environment variable (never printed), run:
+   `python manage.py set_client_webhook_contract dtc-courses --organization datatalksclub --origin https://dev.datatalks.club --signing-secret-env <ENV_VAR>`
+   (and `--check` to verify the origin allowlist is non-empty).
+   `relay_webhook_signing_secret` must equal the website's `RELAY_WEBHOOK_SECRET`.
 3. Verify in-VPC before touching the website deploy:
    `GET http://relay-dev.website.internal:8000/api/schedules` with the
    website key answers `200` (any `origin_not_allowed` /

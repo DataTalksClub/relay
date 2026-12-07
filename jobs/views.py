@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 
 from django.contrib.admin.views.decorators import staff_member_required
@@ -27,6 +28,8 @@ from mailing.views import (
     validation_error_response,
 )
 
+logger = logging.getLogger(__name__)
+
 
 @csrf_exempt
 def tasks(request):
@@ -51,6 +54,18 @@ def tasks(request):
     try:
         job, created = submit_job(json_request_body(request), client)
     except ApiValidationError as exc:
+        if (
+            exc.errors.get("url") == "origin_not_configured"
+            or exc.errors.get("type") == "webhook_signing_secret_not_configured"
+        ):
+            logger.warning(
+                "webhook_task_rejected_unconfigured_client",
+                extra={
+                    "client_slug": client.slug,
+                    "organization_slug": client.organization.slug,
+                    "validation_fields": exc.errors,
+                },
+            )
         return validation_error_response(exc)
     except IdempotencyConflict:
         return JsonResponse(

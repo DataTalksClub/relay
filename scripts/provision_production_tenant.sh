@@ -15,6 +15,7 @@ host:
   - organisation datatalksclub
   - audience dtc
   - client dtc-website
+  - webhook allowed origin: https://datatalks.club
   - configured senders: hello=DataTalks.Club <hello@datatalks.club> (default)
   - one client API key named production-deployment
 
@@ -73,6 +74,7 @@ readonly client_name="DataTalks.Club Website"
 readonly api_key_name=production-deployment
 readonly default_sender_id=hello
 readonly default_sender='hello=DataTalks.Club <hello@datatalks.club>'
+readonly webhook_origin='https://datatalks.club'
 
 describe_plan() {
   echo "Provisioning plan for Relay production tenant:"
@@ -81,6 +83,7 @@ describe_plan() {
   echo "  client: ${client} (${client_name})"
   echo "  api key name: ${api_key_name} (generated on the host if absent; value never displayed)"
   echo "  senders: ${default_sender}"
+  echo "  webhook allowed origin: ${webhook_origin}"
   echo "Commands that would run on this host:"
   echo "  docker run --rm --network host --env-file ${infra_env} --env-file ${runtime_env} <release image> \\"
   echo "    python manage.py provision_client_scope --organization ${organization} --organization-name '${organization_name}' \\"
@@ -89,6 +92,10 @@ describe_plan() {
   echo "  docker run ... python manage.py provision_client_api_key --organization ${organization} --client ${client} --name ${api_key_name}"
   echo "  docker run ... python manage.py set_client_senders ${client} --organization ${organization} \\"
   echo "    --default-sender ${default_sender_id} --sender '${default_sender}'"
+  echo "  docker run ... python manage.py set_client_webhook_contract ${client} --organization ${organization} \\"
+  echo "    --origin '${webhook_origin}'"
+  echo "  docker run ... python manage.py set_client_webhook_contract ${client} --organization ${organization} \\"
+  echo "    --origin '${webhook_origin}' --check"
 }
 
 if [[ "$dry_run" == true ]]; then
@@ -145,6 +152,15 @@ run_app python manage.py set_client_senders "$client" \
   --organization "$organization" \
   --default-sender "$default_sender_id" \
   --sender "$default_sender"
+
+run_app python manage.py set_client_webhook_contract "$client" \
+  --organization "$organization" \
+  --origin "$webhook_origin"
+
+run_app python manage.py set_client_webhook_contract "$client" \
+  --organization "$organization" \
+  --origin "$webhook_origin" \
+  --check
 
 echo "Production tenant provisioned: organization=${organization} audience=${audience} client=${client}"
 echo "Copy RELAY_BOOTSTRAP_API_KEY from ${runtime_env} into the DTC website deployment secrets."
