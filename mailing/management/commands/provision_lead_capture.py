@@ -1,8 +1,9 @@
-"""Create the org/audience/client/sender/template that lead capture pages need.
+"""Create the org/audience/client/sender/layout/template that lead capture pages need.
 
 Idempotent. The confirmation template is created from
 ``templates/talk-leads/lead-confirm.md`` only when it does not exist yet, so
 edits made in Relay survive; pass ``--update-template`` to overwrite them.
+The client layout (DataTalks.Club site shell) is get-or-created the same way.
 """
 
 from pathlib import Path
@@ -11,7 +12,8 @@ import frontmatter
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from mailing.models import Audience, Client, EmailTemplate, Organization
+from mailing.models import Audience, Client, EmailLayout, EmailTemplate, Organization
+from mailing.services.email_layouts import default_layouts
 from mailing.services.senders import normalize_sender_email
 from mailing.services.transactional_catalog import normalize_required_context
 
@@ -50,6 +52,23 @@ class Command(BaseCommand):
             client.default_sender_id = SENDER_ID
             client.sender_emails = [{"id": SENDER_ID, "email": sender_email}]
             client.save(update_fields=["default_sender_id", "sender_emails", "updated_at"])
+
+        # Markdown sends render inside the client's own layout and fail loudly
+        # without one, so provisioning owns the row too (get-or-create only:
+        # a layout edited in Relay survives, like the templates below). The
+        # talk-leads client reuses the DataTalks.Club site shell -- same org
+        # and brand family, no invented default.
+        spec = default_layouts()["dtc-website"]
+        _, layout_created = EmailLayout.objects.get_or_create(
+            client=client,
+            sender_id="",
+            defaults={
+                "brand_name": spec["brand_name"],
+                "website_url": spec.get("website_url", ""),
+                "logo_url": spec.get("logo_url", ""),
+                "layout_html": spec["layout_html"],
+            },
+        )
 
         for key in (settings.RELAY_LEADS_CONFIRM_TEMPLATE, "lead-thank-you"):
             path = Path(settings.BASE_DIR) / "templates" / TEMPLATE_DIR / f"{key}.md"

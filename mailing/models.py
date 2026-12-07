@@ -827,7 +827,8 @@ class EmailLayout(TimeStampedModel):
     sender. The shell is a full Django template receiving ``subject``,
     ``body_html``, ``footer_note``, ``brand_name``, ``brand_website_url``
     and ``brand_logo_url``. There is deliberately no shared Relay-branded
-    fallback: a missing layout renders a plain neutral shell.
+    shell and no generic default: a client without a layout fails loudly
+    with ``MissingEmailLayout`` instead of rendering.
     """
 
     client = models.ForeignKey(Client, on_delete=models.PROTECT, related_name="email_layouts")

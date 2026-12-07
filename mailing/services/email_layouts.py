@@ -5,30 +5,23 @@ not a shared ``email_base.html`` with a substituted brand name. Markdown
 transactional templates render inside their own client's layout; an
 optional per-sender row (``sender_id``) overrides the client default.
 
-Missing layout never falls back to a "Relay"-branded shell: rendering
-uses a plain neutral shell with no brand text.
+A missing layout is a loud error (:class:`MissingEmailLayout`): preview
+and send fail instead of wrapping mail in a generic default shell.
 """
 
 from django.template import Context, Template
 from django.utils.safestring import mark_safe
 
 from mailing.models import EmailLayout
+from mailing.services.api_errors import ApiValidationError
 
 
-class MissingEmailLayout(Exception):
-    pass
+class MissingEmailLayout(ApiValidationError):
+    """No EmailLayout row for this client: preview/send must fail, not fall back."""
 
-
-NEUTRAL_SHELL = """<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="UTF-8"><title>{{ subject }}</title></head>
-<body style="font-family: sans-serif; line-height: 1.6; color: #222;">
-<div style="max-width: 600px; margin: 0 auto; padding: 24px;">
-{{ body_html|safe }}
-{% if footer_note %}<p style="font-size: 12px; color: #888;">{{ footer_note }}</p>{% endif %}
-</div>
-</body>
-</html>"""
+    def __init__(self, client_slug=""):
+        super().__init__({"layout": "not_found"})
+        self.client_slug = client_slug
 
 
 # Ported pre-Relay layouts (t1385u/t1386u: "use the same template, no need to invent new ones").
@@ -38,6 +31,13 @@ NEUTRAL_SHELL = """<!DOCTYPE html>
 #   (parent of first Relay commit 46e6a25c0; last touch 18779a72b 2026-05-19).
 #   Ported AS-IS: black #0a0a0a header "AI Shipping Labs", link #6b8e23,
 #   footer "© AI Shipping Labs" + footer_note/verify_email_url/unsubscribe_url blocks.
+# - DataTalks.Club website (dtc-website): exact pre-Relay site email design,
+#   ported from the website repo's package-mail override
+#   templates/community_base/mail/email.html (black #0a0a0a header, DTC olive
+#   #4f6f13 body links, #666666 footer / #595959 footer links,
+#   footer_note/verify_email_url/unsubscribe_url blocks). The site template
+#   renders {{ site_name }}; the Relay row renders {{ brand_name }} instead,
+#   since the layout context carries brand_name, not site_name.
 # - agent-git-lab / pocketshell: NO pre-Relay HTML shell ever existed (verified in git history).
 #   agent-git-lab pre-Relay: cloudflare-agent-git website/relay/confirm-signup.md @ cfb7ca8fc8
 #   (parent 29da523715ec; markdown body only, no shell).
@@ -45,8 +45,9 @@ NEUTRAL_SHELL = """<!DOCTYPE html>
 #   Relay canonical markdown bodies: relay templates/pocketshell/confirm-signup.md @ 18965e8 (parent e4dc005bf9),
 #   relay templates/agent-git-lab/confirm-signup.md @ d77afa3 (parent 6d34abf5).
 #   So these clients get a neutral plain shell carrying only their own brand (never "Relay").
-# - DataTalks.Club: no shared branded layout ever existed (CMP html_body fragments are standalone,
-#   courses.datatalks.club templates verified clean). Neutral plain shells with brand only.
+# - DataTalks.Club courses (dtc-courses): no shared branded layout ever existed
+#   (CMP html_body fragments are standalone, courses.datatalks.club templates
+#   verified clean). Neutral plain shell with brand only.
 
 AISL_LAYOUT_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -150,11 +151,121 @@ AISL_LAYOUT_HTML = """<!DOCTYPE html>
 </html>
 """
 
+# Ported pre-Relay DataTalks.Club site email design (dtc-website).
+#
+# Source: website repo templates/community_base/mail/email.html -- the
+# package-mail override the site rendered before the Relay migration.
+# Ported AS-IS except {{ site_name }} renders as {{ brand_name }}, the name
+# the Relay layout context provides: black #0a0a0a header, DTC olive #4f6f13
+# body links, #666666 footer with #595959 footer links, and the
+# footer_note/verify_email_url/unsubscribe_url blocks.
+DTC_WEBSITE_LAYOUT_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ subject }}</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      line-height: 1.6;
+      color: #333333;
+      background-color: #f5f5f5;
+      margin: 0;
+      padding: 0;
+    }
+    .email-wrapper {
+      max-width: 600px;
+      margin: 0 auto;
+      background-color: #ffffff;
+    }
+    .email-header {
+      background-color: #0a0a0a;
+      color: #ffffff;
+      padding: 24px 32px;
+      text-align: center;
+    }
+    .email-header h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+    }
+    .email-body {
+      padding: 32px;
+    }
+    .email-body h1, .email-body h2, .email-body h3 {
+      color: #0a0a0a;
+    }
+    .email-body a {
+      color: #4f6f13;
+      text-decoration: underline;
+    }
+    .email-body p {
+      margin: 12px 0;
+    }
+    .email-body ul, .email-body ol {
+      margin: 12px 0;
+      padding-left: 24px;
+    }
+    .email-footer {
+      background-color: #f9f9f9;
+      border-top: 1px solid #e0e0e0;
+      padding: 24px 32px;
+      text-align: center;
+      font-size: 12px;
+      color: #666666;
+    }
+    .email-footer a {
+      color: #595959;
+      text-decoration: underline;
+    }
+    .email-footer .verify-email-cta {
+      color: #92400e;
+      font-size: 14px;
+      margin: 0 0 12px 0;
+    }
+    .email-footer .verify-email-cta a {
+      color: #92400e;
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <div class="email-wrapper">
+    <div class="email-header">
+      <h1>{{ brand_name }}</h1>
+    </div>
+    <div class="email-body">
+      {{ body_html|safe }}
+    </div>
+    <div class="email-footer">
+      <p>&copy; {{ brand_name }}</p>
+      {% if footer_note %}
+      <p>{{ footer_note }}</p>
+      {% endif %}
+      {% if verify_email_url %}
+      <p class="verify-email-cta">
+        Your email is not verified on our platform.
+        To verify it, <a href="{{ verify_email_url }}">click here</a>.
+      </p>
+      {% endif %}
+      {% if unsubscribe_url %}
+      <p>
+        <a href="{{ unsubscribe_url }}">Unsubscribe</a> from all emails
+      </p>
+      {% endif %}
+    </div>
+  </div>
+</body>
+</html>
+"""
+
+
 def _neutral_brand_shell(brand_name, website_url=""):
     """Minimal neutral plain shell with hardcoded brand (no invented styling, never Relay)."""
     site_line = (
-        f'      <p><a href="{website_url}" style="color:#999999;">{website_url}</a></p>\n'
-        if website_url else ""
+        f'      <p><a href="{website_url}" style="color:#999999;">{website_url}</a></p>\n' if website_url else ""
     )
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -193,7 +304,7 @@ def _neutral_brand_shell(brand_name, website_url=""):
 
 
 def default_layouts():
-    """Per-client shells: ported AISHL + neutral brand shells. No Relay branding anywhere."""
+    """Per-client shells: ported AISHL + ported DTC website + neutral brand shells. No Relay branding anywhere."""
     return {
         "aisl": {
             "brand_name": "AI Shipping Labs",
@@ -229,7 +340,7 @@ def default_layouts():
             "brand_name": "DataTalks.Club",
             "website_url": "https://datatalks.club",
             "logo_url": "",
-            "layout_html": _neutral_brand_shell("DataTalks.Club", "https://datatalks.club"),
+            "layout_html": DTC_WEBSITE_LAYOUT_HTML,
         },
         "hetzner-maintenance": {
             "brand_name": "DataTalks.Club Ops",
@@ -310,10 +421,13 @@ MARKDOWN_LAYOUT_CONTEXT_KEYS = (
 )
 
 
-def render_with_layout(
-    *, client, subject, body_html, sender_id="", footer_note="", markdown_layout_context=None
-):
-    """Render body HTML inside the client's own layout shell."""
+def render_with_layout(*, client, subject, body_html, sender_id="", footer_note="", markdown_layout_context=None):
+    """Render body HTML inside the client's own layout shell.
+
+    A client without an EmailLayout row fails loudly with
+    :class:`MissingEmailLayout`: there is deliberately no generic default
+    shell to fall back to.
+    """
     layout_context = {name: "" for name in MARKDOWN_LAYOUT_CONTEXT_KEYS}
     layout_context["footer_note"] = footer_note or ""
     if markdown_layout_context:
@@ -327,13 +441,7 @@ def render_with_layout(
 
     layout, _ = get_layout_for_client(client, sender_id=sender_id)
     if layout is None:
-        template = Template(NEUTRAL_SHELL)
-        context = {
-            "subject": subject,
-            "body_html": mark_safe(body_html),  # noqa: S308 -- rendered Markdown HTML
-            **layout_context,
-        }
-        return template.render(Context(context, autoescape=True)), None
+        raise MissingEmailLayout(getattr(client, "slug", ""))
     template = Template(layout.layout_html)
     context = {
         "subject": subject,

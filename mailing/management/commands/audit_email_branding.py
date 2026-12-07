@@ -35,6 +35,8 @@ class Command(BaseCommand):
                     fields = render_source_message_fields(source, ctx, sender_id=template.default_sender_id or "")
                     html = fields["html_body"]
                 except Exception as exc:  # noqa: BLE001 - audit must report, not crash
+                    from mailing.services.email_layouts import MissingEmailLayout  # noqa: PLC0415
+
                     rows.append(
                         {
                             "client": client.slug,
@@ -42,8 +44,12 @@ class Command(BaseCommand):
                             "kind": "markdown" if template.markdown_body else "html",
                             "has_layout": layout is not None,
                             "layout_brand": layout.brand_name if layout else "",
-                            "relay_found": True,
-                            "error": str(exc)[:200],
+                            # A missing layout fails the send loudly; it is a
+                            # distinct outcome from stray Relay branding.
+                            "relay_found": not isinstance(exc, MissingEmailLayout),
+                            "error": f"missing_layout: {exc.client_slug}"
+                            if isinstance(exc, MissingEmailLayout)
+                            else str(exc)[:200],
                         }
                     )
                     continue

@@ -1,11 +1,13 @@
-"""Per-client email layouts: each site owns its shell; no Relay fallback."""
+"""Per-client email layouts: each site owns its shell; missing layout fails loudly."""
 
 import pytest
 from django.urls import reverse
 
 from mailing.models import Client, EmailLayout, EmailTemplate, Organization
+from mailing.services.api_errors import ApiValidationError
 from mailing.services.auth import create_client_api_key
 from mailing.services.email_layouts import (
+    MissingEmailLayout,
     default_layouts,
     ensure_default_layouts,
     get_layout_for_client,
@@ -60,15 +62,56 @@ def test_each_client_gets_own_layout_no_cross_leak(org):
     assert layout_a.brand_name != layout_b.brand_name
 
 
-def test_missing_layout_renders_neutral_shell_never_relay(org):
+def test_missing_layout_fails_loudly_never_falls_back(org):
+    """A client without a layout errors instead of wrapping in a default shell."""
     client, _ = make_client(org, "no-layout-client", "No Layout")
-    html, layout = render_with_layout(client=client, subject="Hi", body_html="<p>body</p>")
-    assert layout is None
-    assert "Relay" not in html
-    assert "<p>body</p>" in html
+    with pytest.raises(MissingEmailLayout):
+        render_with_layout(client=client, subject="Hi", body_html="<p>body</p>")
+    with pytest.raises(MissingEmailLayout):
+        wrap_email_html("Hi", "<p>body</p>", client=client)
+    # The loud error is an API validation error so preview/send answer 4xx, not 500.
+    with pytest.raises(ApiValidationError) as exc_info:
+        render_with_layout(client=client, subject="Hi", body_html="<p>body</p>")
+    assert exc_info.value.errors == {"layout": "not_found"}
 
 
-def test_wrap_email_html_requires_no_global_brand(org):
+def test_missing_layout_preview_and_send_error(org):
+    """Preview and send of a markdown template with no layout error, not fallback."""
+    from django.test import Client as DjangoClient  # noqa: PLC0415
+
+    client, raw_key = make_client(org, "preview-no-layout", "No Layout")
+    template = EmailTemplate.objects.create(
+        client=client,
+        key="password_reset",
+        name="PR",
+        subject="Reset {{ name }}",
+        markdown_body="# Hi {{ name }}\n\nReset: {{ reset_url }}",
+    )
+    http = DjangoClient()
+    auth = {"HTTP_AUTHORIZATION": f"Bearer {raw_key}"}
+    preview = http.post(
+        reverse("mailing:api_transactional_template_preview", kwargs={"template_key": template.key}),
+        data={"context": {"name": "Ada", "reset_url": "https://x.example/r"}},
+        content_type="application/json",
+        **auth,
+    )
+    assert preview.status_code == 400, preview.content[:300]
+    assert preview.json()["error"]["fields"] == {"layout": "not_found"}
+    send = http.post(
+        reverse("mailing:api_transactional_send"),
+        data={
+            "email": "ada@example.com",
+            "template_key": template.key,
+            "context": {"name": "Ada", "reset_url": "https://x.example/r"},
+        },
+        content_type="application/json",
+        **auth,
+    )
+    assert send.status_code == 400, send.content[:300]
+    assert send.json()["error"]["fields"] == {"layout": "not_found"}
+
+
+def test_wrap_email_html_without_client_fails_loudly(org):
     client, _ = make_client(org, "wrap-client", "Wrap")
     spec = default_layouts()["pocketshell"]
     EmailLayout.objects.create(
@@ -81,20 +124,26 @@ def test_wrap_email_html_requires_no_global_brand(org):
     html = wrap_email_html("Subj", "<p>x</p>", client=client)
     assert "PocketShell" in html
     assert "Relay" not in html
-    # Legacy call without a client must not inject Relay either.
-    neutral = wrap_email_html("Subj", "<p>x</p>")
-    assert "Relay" not in neutral
+    # Legacy call without a client must fail, not render a generic shell.
+    with pytest.raises(MissingEmailLayout):
+        wrap_email_html("Subj", "<p>x</p>")
 
 
 def test_markdown_template_renders_inside_own_client_layout(org):
     aisl, _ = make_client(org, "md-aisl", "AISL")
     spec = default_layouts()["aisl"]
     EmailLayout.objects.create(
-        client=aisl, sender_id="", brand_name=spec["brand_name"],
-        website_url=spec["website_url"], layout_html=spec["layout_html"],
+        client=aisl,
+        sender_id="",
+        brand_name=spec["brand_name"],
+        website_url=spec["website_url"],
+        layout_html=spec["layout_html"],
     )
     template = EmailTemplate.objects.create(
-        client=aisl, key="password_reset", name="PR", subject="Reset {{ name }}",
+        client=aisl,
+        key="password_reset",
+        name="PR",
+        subject="Reset {{ name }}",
         markdown_body="# Hi {{ name }}\n\nReset: {{ reset_url }}",
     )
     source = draft_render_source(template)
@@ -108,12 +157,16 @@ def test_per_sender_override_beats_default(org):
     client, _ = make_client(org, "sender-ovr", "OVR")
     specs = default_layouts()
     EmailLayout.objects.create(
-        client=client, sender_id="", brand_name=specs["dtc-courses"]["brand_name"],
+        client=client,
+        sender_id="",
+        brand_name=specs["dtc-courses"]["brand_name"],
         website_url=specs["dtc-courses"]["website_url"],
         layout_html=specs["dtc-courses"]["layout_html"],
     )
     EmailLayout.objects.create(
-        client=client, sender_id="hello", brand_name="Sender Brand",
+        client=client,
+        sender_id="hello",
+        brand_name="Sender Brand",
         website_url="https://example.com",
         layout_html=specs["dtc-courses"]["layout_html"].replace("DataTalks.Club", "Sender Brand"),
     )
@@ -138,11 +191,12 @@ def test_ensure_default_layouts_creates_distinct_shells(org):
     aisl, _ = make_client(org, "aisl", "AISL Prod")
     agl, _ = make_client(org, "agent-git-lab", "AGL")
     ps, _ = make_client(org, "pocketshell", "PS")
+    dtc, _ = make_client(org, "dtc-website", "DTC Website")
     created, _ = ensure_default_layouts()
-    assert created >= 3
+    assert created >= 4
     brands = {}
     shells = {}
-    for client in (aisl, agl, ps):
+    for client in (aisl, agl, ps, dtc):
         layout, _ = get_layout_for_client(client)
         assert layout is not None
         assert "Relay" not in layout.layout_html
@@ -153,6 +207,10 @@ def test_ensure_default_layouts_creates_distinct_shells(org):
     assert brands["aisl"] == "AI Shipping Labs"
     assert brands["agent-git-lab"] == "Agent Git Lab"
     assert brands["pocketshell"] == "PocketShell"
+    # The dtc-website row carries the ported pre-Relay site design.
+    assert brands["dtc-website"] == "DataTalks.Club"
+    assert "#4f6f13" in shells["dtc-website"]
+    assert "#0a0a0a" in shells["dtc-website"]
 
 
 def test_aisl_layout_is_ported_pre_relay_base_not_invented():
@@ -173,13 +231,44 @@ def test_aisl_layout_is_ported_pre_relay_base_not_invented():
     for invented in ("#4f46e5", "#38bdf8", "#0d9488", "#1e40af", "border-bottom: 3px solid"):
         assert invented not in aisl_html
     assert "Relay" not in aisl_html
-    # Non-AISHL clients: no pre-Relay shell existed -> neutral plain shells, distinct, no Relay.
-    for slug in ("agent-git-lab", "pocketshell", "dtc-courses", "dtc-website", "hetzner-maintenance"):
+    # Non-ported clients: no pre-Relay shell existed -> neutral plain shells, distinct, no Relay.
+    for slug in ("agent-git-lab", "pocketshell", "dtc-courses", "hetzner-maintenance"):
         html = specs[slug]["layout_html"]
         assert "Relay" not in html
         assert "body_html" in html
         assert specs[slug]["brand_name"] in html
     assert specs["agent-git-lab"]["layout_html"] != specs["pocketshell"]["layout_html"]
+
+
+def test_dtc_website_layout_is_ported_pre_relay_site_design():
+    """dtc-website layout must be the OLD datatalks.club site email design, not a new shell.
+
+    Source: website repo templates/community_base/mail/email.html (the
+    package-mail override rendered before the Relay migration). Markers that
+    distinguish it from the generic 600px sans-serif fallback: the black
+    #0a0a0a header, DTC olive #4f6f13 body links, #666666 footer with
+    #595959 footer links, and the brand header/footer with
+    footer_note/verify_email_url/unsubscribe_url blocks.
+    """
+    specs = default_layouts()
+    dtc_html = specs["dtc-website"]["layout_html"]
+    assert specs["dtc-website"]["brand_name"] == "DataTalks.Club"
+    assert specs["dtc-website"]["website_url"] == "https://datatalks.club"
+    # Pre-Relay DTC design markers.
+    assert "#0a0a0a" in dtc_html  # black header from old site design
+    assert "#4f6f13" in dtc_html  # DTC olive link color from old site design
+    assert "#666666" in dtc_html  # footer ink from old site design
+    assert "#595959" in dtc_html  # footer links from old site design
+    assert "{{ brand_name }}" in dtc_html
+    assert "&copy; {{ brand_name }}" in dtc_html
+    assert "body_html" in dtc_html
+    assert "footer_note" in dtc_html
+    assert "verify_email_url" in dtc_html
+    assert "unsubscribe_url" in dtc_html
+    assert "Relay" not in dtc_html
+    # AISL olive must not leak into the DTC shell and vice versa.
+    assert "#6b8e23" not in dtc_html
+    assert "#4f6f13" not in specs["aisl"]["layout_html"]
 
 
 def test_layout_api_endpoints(org):
