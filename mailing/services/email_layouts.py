@@ -7,6 +7,7 @@ optional per-sender row (``sender_id``) overrides the client default.
 
 A missing layout is a loud error (:class:`MissingEmailLayout`): preview
 and send fail instead of wrapping mail in a generic default shell.
+Hub intake 2c647759: merged via PR (merge-gate compliance, no behavior change).
 """
 
 from django.template import Context, Template
