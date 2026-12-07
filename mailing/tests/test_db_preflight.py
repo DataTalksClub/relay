@@ -6,6 +6,10 @@ from django.core.management.base import CommandError
 
 from mailing.management.commands.db_preflight import Command
 from mailing.management.commands.migrate_before_start import MIGRATION_LOCK_ID
+from mailing.services.client_contract_preflight import (
+    ClientContractPreflightError,
+    ClientContractViolation,
+)
 
 
 def fake_connection(objects=(), identity=("relay_app", "relay_app", "relay")):
@@ -58,8 +62,13 @@ def test_success_checks_ownership_before_and_after_plan_apply_and_check():
         with (
             patch("mailing.management.commands.db_preflight.connections", {"default": connection}),
             patch("mailing.management.commands.migrate_before_start.call_command", new=migrate),
+            patch(
+                "mailing.management.commands.db_preflight.remediate_and_check_client_contracts",
+                return_value={"checked": 1, "layouts_created": 0, "layouts_updated": 0},
+            ) as check_contracts,
         ):
             Command(stdout=out).handle(expected_role="relay_app", expected_database="relay")
+    check_contracts.assert_called_once_with(remediate_layouts=True)
     assert [c.kwargs for c in migrate.call_args_list] == [
         dict(plan=True, interactive=False, stdout=migrate.call_args_list[0].kwargs["stdout"], verbosity=1),
         dict(interactive=False, stdout=migrate.call_args_list[0].kwargs["stdout"], verbosity=1),
@@ -78,6 +87,31 @@ def test_migration_failure_releases_lock_and_sanitizes_exception():
     ):
         Command().handle(expected_role="relay_app", expected_database="relay")
     assert "private-value" not in str(error.value)
+    assert "pg_advisory_unlock" in cursor.execute.call_args.args[0]
+
+
+def test_client_contract_failure_blocks_deploy_names_client_and_releases_lock():
+    connection, cursor = fake_connection([("r", "public.clients", "relay_app")])
+    violation = ClientContractViolation(
+        client_label="datatalksclub/dtc-website",
+        config_name="relay_webhook_allowed_origins",
+        error_code="origin_not_configured",
+        remediation="python manage.py set_client_webhook_contract dtc-website",
+    )
+    with (
+        patch("mailing.management.commands.db_preflight.connections", {"default": connection}),
+        patch("mailing.management.commands.db_preflight.call_command") as migrate,
+        patch("mailing.management.commands.migrate_before_start.call_command", new=migrate),
+        patch(
+            "mailing.management.commands.db_preflight.remediate_and_check_client_contracts",
+            side_effect=ClientContractPreflightError([violation]),
+        ),
+        pytest.raises(CommandError, match="Do not replace serving containers") as error,
+    ):
+        Command().handle(expected_role="relay_app", expected_database="relay")
+    assert "datatalksclub/dtc-website" in str(error.value)
+    assert "relay_webhook_allowed_origins" in str(error.value)
+    assert "origin_not_configured" in str(error.value)
     assert "pg_advisory_unlock" in cursor.execute.call_args.args[0]
 
 

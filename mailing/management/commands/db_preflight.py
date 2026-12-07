@@ -10,6 +10,10 @@ from mailing.management.commands.migrate_before_start import (
     _acquire_migration_lock_with_retry,
     _apply_migrations_with_retry,
 )
+from mailing.services.client_contract_preflight import (
+    ClientContractPreflightError,
+    remediate_and_check_client_contracts,
+)
 
 OBJECTS_SQL = """
 SELECT c.relkind::text, format('%I.%I', n.nspname, c.relname),
@@ -87,6 +91,16 @@ class Command(BaseCommand):
                     f"DB preflight migration failed ({type(exc).__name__}); do not replace serving containers."
                 ) from None
             self.check_ownership(connection, options["expected_role"], options["expected_database"])
+            try:
+                summary = remediate_and_check_client_contracts(remediate_layouts=True)
+            except ClientContractPreflightError as exc:
+                raise CommandError(
+                    f"Client contract preflight FAILED: {exc} Do not replace serving containers."
+                ) from None
+            self.stdout.write(
+                f"Client contracts OK: checked={summary['checked']} "
+                f"layouts_created={summary['layouts_created']} layouts_updated={summary['layouts_updated']}."
+            )
             self.stdout.write(self.style.SUCCESS("DB preflight PASS; safe to start container replacement."))
         finally:
             with connection.cursor() as cursor:
