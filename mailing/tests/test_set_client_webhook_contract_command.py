@@ -132,3 +132,32 @@ def test_set_client_webhook_contract_check_fails_loudly_when_empty_or_missing():
         stdout=out,
     )
     assert "Webhook contract OK" in out.getvalue()
+
+
+def test_set_client_webhook_contract_rejects_blank_origin_and_check_fails_when_secret_only():
+    org = Organization.objects.create(name="DataTalks.Club", slug="datatalksclub")
+    Client.objects.create(
+        organization=org,
+        name="DTC Website",
+        slug="dtc-website",
+        relay_webhook_signing_secret="whsec_configured_but_no_origins",
+    )
+
+    with pytest.raises(CommandError, match="Invalid webhook origin"):
+        call_command(
+            "set_client_webhook_contract",
+            "dtc-website",
+            "--organization",
+            "datatalksclub",
+            "--origin",
+            "   ",
+        )
+
+    with pytest.raises(CommandError, match="origin_not_configured"):
+        call_command(
+            "set_client_webhook_contract",
+            "dtc-website",
+            "--organization",
+            "datatalksclub",
+            "--check",
+        )
