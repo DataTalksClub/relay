@@ -154,6 +154,13 @@ The `transactional` category is always on: a contact cannot opt out of it, and
 a transactional send tagged with `category_tag: "transactional"` is never
 suppressed by the category check.
 
+`GET /api/contacts/preferences` also returns the contact's suppression
+(`global_unsubscribed`, `suppressed`, `suppression_reasons`) and
+`audience_unsubscribed`: true when the contact unsubscribed from the whole
+audience. Both hold at send time for every client of the audience, so a
+client deciding whether to push consent can see them even before the contact
+has a subscription under that client.
+
 ### Subscribe and unsubscribe with a category
 
 Subscribe creates the contact if needed and marks the client-scoped subscription subscribed. The optional `category` field also enables the canonical category preference for the scoped contact:

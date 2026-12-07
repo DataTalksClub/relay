@@ -1386,6 +1386,16 @@ def get_contact_preferences_for_client(data, authenticated_client):
             for tag in requested_tags
         ],
         **preferences_suppression_payload(contact),
+        # An audience-wide unsubscribe holds for every client of the audience at
+        # send time; a client deciding whether to push consent must see it even
+        # when the contact has no subscription row under that client yet.
+        "audience_unsubscribed": contact is not None
+        and Subscription.objects.filter(
+            contact=contact,
+            audience=scope.audience,
+            client__isnull=True,
+            status=SubscriptionStatus.UNSUBSCRIBED,
+        ).exists(),
     }
 
 

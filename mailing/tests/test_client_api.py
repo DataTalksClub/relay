@@ -1424,6 +1424,28 @@ def test_contact_preferences_api_reads_defaults_and_updates_categories(client, a
     assert CategoryPreference.objects.filter(enabled=False, tag="submission-results").exists()
 
 
+def test_contact_preferences_expose_audience_unsubscribe_without_client_row(client, audience, api_client_record):
+    gone = Contact.objects.create(email="gone@example.com")
+    Subscription.objects.create(
+        contact=gone, audience=audience, client=None, status=SubscriptionStatus.UNSUBSCRIBED
+    )
+    Contact.objects.create(email="fresh@example.com")
+
+    def read(email):
+        response = client.get(
+            reverse("mailing:api_contact_preferences"),
+            {"email": email, "audience": audience.slug, "client": api_client_record.slug},
+            **auth_headers(),
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    assert read("gone@example.com")["audience_unsubscribed"] is True
+    assert read("fresh@example.com")["audience_unsubscribed"] is False
+    assert read("nobody@example.com")["audience_unsubscribed"] is False
+    assert not Subscription.objects.filter(client=api_client_record).exists()
+
+
 def test_contact_preferences_reject_enabling_suppressed_contact(client, audience, api_client_record):
     contact = Contact.objects.create(email="suppressed@example.com", hard_bounced_at=timezone.now())
 
