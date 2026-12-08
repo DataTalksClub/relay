@@ -2,7 +2,9 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
+from django.db import connection
 from django.template.loader import render_to_string
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from mailing.models import (
@@ -108,3 +110,12 @@ def test_dashboard_collapses_sub_threshold_complaints_and_recipients(campaign):
     assert "hidden-recipient@example.com" not in panel.split("<details")[0]
     assert "None above 0.1%" in html
     assert "% complaint rate" in html
+
+
+def test_campaign_complaint_rates_uses_campaign_sent_count_without_scanning_recipients(campaign):
+    Campaign.objects.filter(pk=campaign.pk).update(sent_count=1000)
+    add_complaint(campaign, "a@example.com")
+    with CaptureQueriesContext(connection) as ctx:
+        (rate,) = campaign_complaint_rates()
+    assert (rate.complaints, rate.sent, rate.rate_display, rate.over_threshold) == (1, 1000, "0.100%", False)
+    assert not any("campaign_recipients" in q["sql"] for q in ctx.captured_queries)

@@ -122,13 +122,22 @@ def campaign_complaint_rates(client=None, *, days=RATE_LOOKBACK_DAYS) -> list[Ca
         )
         if not complaints:
             return []
-        campaigns = Campaign.objects.filter(pk__in=complaints)
-        sent = dict(
-            CampaignRecipient.objects.filter(campaign__in=campaigns, sent_at__isnull=False)
-            .values_list("campaign_id")
-            .annotate(n=Count("id"))
+        # Use the maintained Campaign.sent_count to avoid scanning hundreds of
+        # thousands of campaign_recipients rows every 15s scheduler pass (which
+        # exceeds COMPLAINT_QUERY_TIMEOUT_MS on cold OS page cache). Fall back
+        # to CampaignRecipient only for legacy/test rows where sent_count is 0.
+        campaign_rows = list(
+            Campaign.objects.filter(pk__in=complaints).values_list("pk", "subject", "sent_count")
         )
-        names = dict(campaigns.values_list("pk", "subject"))
+        names = {pk: subject for pk, subject, _ in campaign_rows}
+        sent = {pk: sent_count for pk, _, sent_count in campaign_rows if sent_count}
+        uncounted = [pk for pk, _, sent_count in campaign_rows if not sent_count]
+        if uncounted:
+            sent.update(
+                CampaignRecipient.objects.filter(campaign_id__in=uncounted, sent_at__isnull=False)
+                .values_list("campaign_id")
+                .annotate(n=Count("id"))
+            )
     rows = []
     for campaign_id, count in complaints.items():
         total = sent.get(campaign_id, 0)
