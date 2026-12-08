@@ -195,6 +195,7 @@ urlpatterns = [
     path("api/contacts/status", views.api_contact_status, name="api_contact_status"),
     path("api/contacts/erase", views.api_contact_erase, name="api_contact_erase"),
     path("api/contacts/preferences", views.api_contact_preferences, name="api_contact_preferences"),
+    path("api/contacts/preferences/batch", views.api_contact_preferences_batch, name="api_contact_preferences_batch"),
     path("api/contacts/<int:contact_id>/tags", views.api_contact_tags, name="api_contact_tags"),
     path("api/contacts/<int:contact_id>/tags/<slug:tag_slug>", views.api_contact_tag, name="api_contact_tag"),
     path(

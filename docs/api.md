@@ -161,6 +161,39 @@ and `client_unsubscribed` (the contact unsubscribed from the calling client). Bo
 client deciding whether to push consent can see them even before the contact
 has a subscription under that client.
 
+### Batch preference lookup
+
+`POST /api/contacts/preferences/batch` reads preference and suppression state
+for up to 100 supplied addresses in one client and audience. Use the same
+client Bearer key as the single-contact lookup. For website newsletter
+reconciliation, use the `dtc-newsletter` key and the `dtc` audience.
+
+```json
+{
+  "audience": "dtc",
+  "client": "dtc-newsletter",
+  "emails": ["learner@example.com", "reader@example.net"],
+  "category_tags": ["newsletter"]
+}
+```
+
+The response has a `results` array with one single-contact preference
+response per input, in order, including repeated addresses. Email values
+are normalized. Each row has the requested category states and the global
+suppression, audience unsubscribe, and client unsubscribe fields. A category
+with no saved preference defaults to enabled, including for an unknown address.
+Apply the unsubscribe and suppression fields along with the category state
+when reconciling consent.
+
+The endpoint accepts 1–100 addresses and 1–20 category tags, each at most
+80 characters. Omit `category_tags` to request `newsletter`. The JSON body may
+be up to 48 KiB. An invalid input rejects the batch with an error that identifies
+the field or array index. The endpoint is read-only and returns
+`Cache-Control: no-store`. Keep addresses in the JSON body and report only
+aggregate counts when logging reconciliation. Send batches serially and honor
+`Retry-After` on HTTP 429. Relay allows 20 batch requests per client per minute
+per web worker, with the existing edge limits also in effect.
+
 ### Subscribe and unsubscribe with a category
 
 Subscribe creates the contact if needed and marks the client-scoped subscription subscribed. The optional `category` field also enables the canonical category preference for the scoped contact:

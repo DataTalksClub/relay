@@ -1,4 +1,5 @@
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from email.utils import parseaddr
 from urllib.parse import urlparse
@@ -64,6 +65,10 @@ from mailing.services.contacts import (
 from mailing.services.public_urls import UNSUBSCRIBE_TOKEN_PLACEHOLDER
 from mailing.services.sending_domains import validate_sender_domains
 from mailing.services.task_leases import campaign_dispatch_alerts
+
+CONTACT_PREFERENCE_BATCH_MAX_EMAILS = 100
+CONTACT_PREFERENCE_BATCH_MAX_TAGS = 20
+CONTACT_PREFERENCE_BATCH_MAX_BODY = 48 * 1024
 
 
 @dataclass(frozen=True)
@@ -1360,57 +1365,89 @@ def preferences_suppression_payload(contact):
     }
 
 
-def unsubscribe_flags(contact, scope):
-    """Audience-wide and calling-client unsubscribes, in one query.
-
-    Both hold at send time; a client deciding whether to push consent must
-    see them even before the contact has a subscription under that client.
-    """
-
-    unsubscribed = set()
-    if contact is not None:
-        unsubscribed = set(
-            Subscription.objects.filter(
-                Q(client__isnull=True) | Q(client=scope.client),
-                contact=contact,
-                audience=scope.audience,
-                status=SubscriptionStatus.UNSUBSCRIBED,
-            ).values_list("client_id", flat=True)
-        )
+def contact_preferences_payload(email, scope, contact, preferences, unsubscribed, requested_tags):
     return {
+        "email": email,
+        "audience": scope.audience.slug,
+        "client": scope.client.slug,
+        "categories": [
+            category_preference_payload(preferences.get(tag), tag)
+            for tag in requested_tags or sorted(preferences)
+        ],
+        **preferences_suppression_payload(contact),
         "audience_unsubscribed": None in unsubscribed,
         "client_unsubscribed": scope.client.id in unsubscribed,
     }
 
 
+def contact_preferences_for_emails(emails, scope, requested_tags):
+    # Global suppression applies even without a subscription in this scope.
+    contacts = Contact.objects.only(
+        "normalized_email", "global_unsubscribed_at", "hard_bounced_at", "complained_at"
+    ).in_bulk(emails, field_name="normalized_email")
+    contact_ids = [contact.pk for contact in contacts.values()]
+    preferences = CategoryPreference.objects.filter(
+        contact_id__in=contact_ids, audience=scope.audience, client=scope.client
+    ).order_by()
+    if requested_tags:
+        preferences = preferences.filter(tag__in=requested_tags)
+
+    preferences_by_contact = defaultdict(dict)
+    for preference in preferences:
+        preferences_by_contact[preference.contact_id][preference.tag] = preference
+
+    # Audience-wide unsubscribes also apply without a calling-client row.
+    unsubscribed_by_contact = defaultdict(set)
+    for contact_id, client_id in Subscription.objects.filter(
+        Q(client__isnull=True) | Q(client=scope.client),
+        contact_id__in=contact_ids,
+        audience=scope.audience,
+        status=SubscriptionStatus.UNSUBSCRIBED,
+    ).order_by().values_list("contact_id", "client_id"):
+        unsubscribed_by_contact[contact_id].add(client_id)
+
+    results = []
+    for email in emails:
+        contact = contacts.get(email)
+        contact_id = contact.pk if contact else None
+        results.append(contact_preferences_payload(
+            email, scope, contact, preferences_by_contact[contact_id],
+            unsubscribed_by_contact[contact_id], requested_tags,
+        ))
+    return results
+
+
 def get_contact_preferences_for_client(data, authenticated_client):
     scope = validate_contact_scope(data, authenticated_client)
     requested_tags = category_tag_list(data.get("category_tags"))
-    contact = Contact.objects.filter(normalized_email=normalize_email(scope.email)).first()
-    preferences = {}
-    if contact is not None:
-        preferences = {
-            preference.tag: preference
-            for preference in CategoryPreference.objects.filter(
-                contact=contact,
-                audience=scope.audience,
-                client=scope.client,
-            )
-        }
-    if not requested_tags:
-        requested_tags = sorted(preferences)
+    return contact_preferences_for_emails([normalize_email(scope.email)], scope, requested_tags)[0]
 
-    return {
-        "email": normalize_email(scope.email),
-        "audience": scope.audience.slug,
-        "client": scope.client.slug,
-        "categories": [
-            category_preference_payload(preferences.get(tag), tag)
-            for tag in requested_tags
-        ],
-        **preferences_suppression_payload(contact),
-        **unsubscribe_flags(contact, scope),
-    }
+
+def get_contact_preferences_batch_for_client(data, authenticated_client):
+    scope = validate_contact_scope(data, authenticated_client, require_email=False)
+    raw_emails = data.get("emails")
+    if not isinstance(raw_emails, list) or not 1 <= len(raw_emails) <= CONTACT_PREFERENCE_BATCH_MAX_EMAILS:
+        raise ApiValidationError({"emails": "must_contain_1_to_100_addresses"})
+    raw_tags = data.get("category_tags", ["newsletter"])
+    if (
+        not isinstance(raw_tags, list)
+        or not 1 <= len(raw_tags) <= CONTACT_PREFERENCE_BATCH_MAX_TAGS
+        or any(not isinstance(tag, str) or not 1 <= len(tag.strip()) <= 80 for tag in raw_tags)
+    ):
+        raise ApiValidationError({"category_tags": "must_contain_1_to_20_tags_of_at_most_80_characters"})
+    requested_tags = category_tag_list(raw_tags)
+
+    emails = []
+    for index, email in enumerate(raw_emails):
+        try:
+            if not isinstance(email, str):
+                raise ValidationError("Invalid address")
+            validate_email(email.strip())
+        except ValidationError as exc:
+            raise ApiValidationError({f"emails.{index}": "invalid"}) from exc
+        emails.append(normalize_email(email))
+
+    return {"results": contact_preferences_for_emails(emails, scope, requested_tags)}
 
 
 def validate_category_preference_input(data):

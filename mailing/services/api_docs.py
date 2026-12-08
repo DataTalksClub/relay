@@ -12,6 +12,7 @@ from mailing.models import (
     RecipientListType,
     SubscriptionStatus,
 )
+from mailing.services.api import CONTACT_PREFERENCE_BATCH_MAX_EMAILS, CONTACT_PREFERENCE_BATCH_MAX_TAGS
 
 DEMO_API_KEYS = [
     {
@@ -48,6 +49,7 @@ API_DOC_PATHS = {
     "mailing:api_contact_status": "/api/contacts/status",
     "mailing:api_contact_erase": "/api/contacts/erase",
     "mailing:api_contact_preferences": "/api/contacts/preferences",
+    "mailing:api_contact_preferences_batch": "/api/contacts/preferences/batch",
     "mailing:api_contact_tags": "/api/contacts/{contact_id}/tags",
     "mailing:api_contact_tag": "/api/contacts/{contact_id}/tags/{tag_slug}",
     "mailing:api_contact_verification": "/api/contacts/{contact_id}/verification",
@@ -750,6 +752,7 @@ def endpoint_groups():
                 ("GET", "/api/contacts/status", "Look up contact status for one scoped email."),
                 ("POST", "/api/contacts/erase", "Erase/anonymize one scoped contact."),
                 ("GET/PUT", "/api/contacts/preferences", "Read and update scoped category preferences."),
+                ("POST", "/api/contacts/preferences/batch", "Read scoped category preferences for up to 100 addresses."),
                 ("GET", "/api/contacts", "List/export contacts as paginated JSON."),
                 ("GET", "/api/contacts.csv", "Export contacts as CSV."),
             ],
@@ -915,6 +918,7 @@ def route_path_map():
         API_DOC_PATHS["mailing:api_contact_status"]: reverse("mailing:api_contact_status"),
         API_DOC_PATHS["mailing:api_contact_erase"]: reverse("mailing:api_contact_erase"),
         API_DOC_PATHS["mailing:api_contact_preferences"]: reverse("mailing:api_contact_preferences"),
+        API_DOC_PATHS["mailing:api_contact_preferences_batch"]: reverse("mailing:api_contact_preferences_batch"),
         API_DOC_PATHS["mailing:api_contact_tags"]: reverse("mailing:api_contact_tags", args=[123]),
         API_DOC_PATHS["mailing:api_contact_tag"]: reverse("mailing:api_contact_tag", args=[123, "newsletter"]),
         API_DOC_PATHS["mailing:api_contact_verification"]: reverse("mailing:api_contact_verification", args=[123]),
@@ -1285,6 +1289,27 @@ OPENAPI_SPEC = {
                     json_response("Category preferences", "#/components/schemas/CategoryPreferencesResponse")
                 )
                 | {"409": {"$ref": "#/components/responses/ValidationError"}},
+            },
+        },
+        "/api/contacts/preferences/batch": {
+            "post": {
+                "tags": ["Contacts"],
+                "summary": "Read contact preferences in a batch",
+                "description": (
+                    "Read-only lookup. Results follow input order, including duplicates, "
+                    "with the same suppression, unsubscribe flags, and requested category states as single reads."
+                ),
+                "security": [{"BearerAuth": []}],
+                "requestBody": json_body("#/components/schemas/CategoryPreferencesBatchRequest"),
+                "responses": bearer_responses(
+                    json_response("Ordered results", "#/components/schemas/CategoryPreferencesBatchResponse")
+                ) | {
+                    "413": json_response("Request body exceeds 48 KiB"),
+                    "429": {
+                        "description": "Too many batch requests",
+                        "headers": {"Retry-After": {"schema": {"type": "integer"}}},
+                    },
+                },
             },
         },
         "/api/contacts/{contact_id}/tags": {
@@ -2835,8 +2860,41 @@ OPENAPI_SPEC = {
                         "items": {"$ref": "#/components/schemas/CategoryPreference"},
                     },
                     "global_unsubscribed": {"type": "boolean"},
+                    "audience_unsubscribed": {"type": "boolean"},
+                    "client_unsubscribed": {"type": "boolean"},
                     "suppressed": {"type": "boolean"},
                     "suppression_reasons": {"type": "array", "items": {"type": "string"}},
+                },
+            },
+            "CategoryPreferencesBatchRequest": {
+                "type": "object",
+                "required": ["audience", "client", "emails"],
+                "properties": {
+                    "audience": {"type": "string"},
+                    "client": {"type": "string"},
+                    "emails": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": CONTACT_PREFERENCE_BATCH_MAX_EMAILS,
+                        "items": {"type": "string", "format": "email"},
+                    },
+                    "category_tags": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": CONTACT_PREFERENCE_BATCH_MAX_TAGS,
+                        "items": {"type": "string", "minLength": 1, "maxLength": 80},
+                        "default": ["newsletter"],
+                    },
+                },
+            },
+            "CategoryPreferencesBatchResponse": {
+                "type": "object",
+                "required": ["results"],
+                "properties": {
+                    "results": {
+                        "type": "array",
+                        "items": {"$ref": "#/components/schemas/CategoryPreferencesResponse"},
+                    },
                 },
             },
             "RecipientList": {
