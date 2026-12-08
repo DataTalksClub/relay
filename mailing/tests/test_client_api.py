@@ -5,11 +5,13 @@ from threading import Event
 from time import monotonic, sleep
 
 import pytest
+from django.core.cache.backends.locmem import LocMemCache
 from django.core.management import call_command
 from django.db import connection, connections, transaction
 from django.urls import reverse
 from django.utils import timezone
 
+from mailing import views
 from mailing.models import (
     Audience,
     CallbackEndpoint,
@@ -1449,6 +1451,137 @@ def test_contact_preferences_expose_audience_unsubscribe_without_client_row(clie
         contact=gone, audience=audience, client=api_client_record, status=SubscriptionStatus.UNSUBSCRIBED
     )
     assert read("gone@example.com")["client_unsubscribed"] is True
+
+
+def test_batch_preferences_match_single_reads_without_writes(
+    client, audience, api_client_record, other_audience, other_client, django_assert_max_num_queries
+):
+    now = timezone.now()
+    suppressed = Contact.objects.create(
+        email="suppressed@example.com",
+        global_unsubscribed_at=now,
+        hard_bounced_at=now,
+        complained_at=now,
+    )
+    audience_opt_out = Contact.objects.create(email="audience@example.com")
+    client_opt_out = Contact.objects.create(email="client@example.com")
+    foreign_opt_out = Contact.objects.create(email="foreign@example.com")
+    other_local_client = Client.objects.create(organization=audience.organization, slug="other-local")
+    for contact, opt_out_audience, opt_out_client in (
+        (audience_opt_out, audience, None),
+        (client_opt_out, audience, api_client_record),
+        (foreign_opt_out, other_audience, None),
+        (foreign_opt_out, audience, other_local_client),
+    ):
+        Subscription.objects.create(
+            contact=contact, audience=opt_out_audience, client=opt_out_client,
+            status=SubscriptionStatus.UNSUBSCRIBED,
+        )
+    for contact, preference_audience, preference_client in (
+        (client_opt_out, audience, api_client_record),
+        (foreign_opt_out, other_audience, other_client),
+        (foreign_opt_out, audience, other_local_client),
+    ):
+        CategoryPreference.objects.create(
+            contact=contact, audience=preference_audience, client=preference_client,
+            tag="newsletter", enabled=False,
+        )
+
+    scope = {"audience": audience.slug, "client": api_client_record.slug}
+    emails = [
+        suppressed.email, audience_opt_out.email, client_opt_out.email,
+        foreign_opt_out.email, "unknown@example.com", "  CLIENT@Example.COM  ",
+    ]
+    with django_assert_max_num_queries(11):
+        response = post_json(
+            client, "mailing:api_contact_preferences_batch", {**scope, "emails": emails * 16},
+        )
+
+    assert response.status_code == 200
+    assert response["Cache-Control"] == "no-store"
+    expected = []
+    for email in emails:
+        single = client.get(
+            reverse("mailing:api_contact_preferences"),
+            {**scope, "email": email, "category_tags": "newsletter"},
+            **auth_headers(),
+        )
+        assert single.status_code == 200
+        expected.append(single.json())
+
+    results = response.json()["results"]
+    assert results == expected * 16
+    assert results[0]["suppression_reasons"] == ["global_unsubscribed", "hard_bounce", "complaint"]
+    assert results[1]["audience_unsubscribed"] is True
+    assert results[1]["client_unsubscribed"] is False
+    assert results[2]["client_unsubscribed"] is True
+    assert results[2]["categories"][0]["enabled"] is False
+    assert results[3]["audience_unsubscribed"] is False
+    assert results[3]["client_unsubscribed"] is False
+    assert results[3]["categories"][0]["enabled"] is True
+    assert results[4]["categories"][0]["enabled"] is True
+    assert Contact.objects.count() == 4
+    assert Subscription.objects.count() == 4
+    assert CategoryPreference.objects.count() == 3
+    assert not EmailEvent.objects.exists()
+
+
+def test_batch_preferences_requires_client_auth_and_scope(
+    client, audience, api_client_record, other_client, other_org
+):
+    foreign_only = Audience.objects.create(organization=other_org, slug="foreign-only")
+    url_name = "mailing:api_contact_preferences_batch"
+    url = reverse(url_name)
+    scope = {"audience": audience.slug, "client": api_client_record.slug}
+    payload = {**scope, "emails": ["synthetic@example.com"]}
+
+    assert client.post(url, payload, content_type="application/json").status_code == 401
+    assert post_json(client, url_name, payload, "relay_admin_invalid").status_code == 401
+    assert post_json(client, url_name, payload, "other-key").status_code == 403
+    foreign = post_json(client, url_name, {**payload, "audience": foreign_only.slug})
+    assert foreign.status_code == 400
+    assert foreign.json()["error"]["fields"] == {"audience": "not_found"}
+    assert client.get(url, **auth_headers()).status_code == 405
+
+
+def test_batch_preferences_rejects_bad_input_without_echoing_addresses(client, audience, api_client_record):
+    url_name = "mailing:api_contact_preferences_batch"
+    url = reverse(url_name)
+    scope = {"audience": audience.slug, "client": api_client_record.slug}
+    address = "synthetic@example.com"
+    for fields, error_field in (
+        ({"emails": address}, "emails"),
+        ({"emails": []}, "emails"),
+        ({"emails": [address] * 101}, "emails"),
+        ({"emails": [address, "synthetic@example.invalid invalid"]}, "emails.1"),
+        ({"emails": [address], "category_tags": ["tag"] * 21}, "category_tags"),
+        ({"emails": [address], "category_tags": ["bad tag"]}, "category_tags"),
+    ):
+        response = post_json(client, url_name, {**scope, **fields})
+        assert response.status_code == 400
+        assert error_field in response.json()["error"]["fields"]
+        assert b"synthetic@" not in response.content
+
+    for body, status in ((b"\xff", 400), (b" " * (48 * 1024 + 1), 413)):
+        response = client.post(url, body, content_type="application/json", **auth_headers())
+        assert response.status_code == status
+
+
+def test_batch_preferences_rate_limits_per_client(client, audience, api_client_record, other_client, monkeypatch):
+    monkeypatch.setattr(views, "cache", LocMemCache("test-batch-preference-limiter", {}))
+    monkeypatch.setattr(views, "CONTACT_PREFERENCE_BATCH_REQUESTS_PER_MINUTE", 1)
+    now = timezone.now().replace(second=15)
+    monkeypatch.setattr(views.timezone, "now", lambda: now)
+    url_name = "mailing:api_contact_preferences_batch"
+    payload = {"audience": audience.slug, "client": api_client_record.slug, "emails": ["synthetic@example.com"]}
+    assert post_json(client, url_name, payload).status_code == 200
+    blocked = post_json(client, url_name, payload)
+    assert blocked.status_code == 429
+    assert blocked["Retry-After"] == "45"
+
+    other_audience = Audience.objects.create(organization=other_client.organization, slug="secondary")
+    other_payload = {**payload, "audience": other_audience.slug, "client": other_client.slug}
+    assert post_json(client, url_name, other_payload, "other-key").status_code == 200
 
 
 def test_contact_preferences_reject_enabling_suppressed_contact(client, audience, api_client_record):

@@ -7,6 +7,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.admin.views.decorators import staff_member_required
+from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.db import DatabaseError, connection
 from django.db.models import Count, Max, Q, Sum
@@ -54,6 +55,7 @@ from mailing.models import (
     TransactionalMessageStatus,
 )
 from mailing.services.api import (
+    CONTACT_PREFERENCE_BATCH_MAX_BODY,
     ApiValidationError,
     add_contact_tag_for_client,
     campaign_recipients_for_client,
@@ -62,6 +64,7 @@ from mailing.services.api import (
     get_campaign_for_client,
     get_client_sender_policy_for_client,
     get_contact_history_for_client,
+    get_contact_preferences_batch_for_client,
     get_contact_preferences_for_client,
     get_contact_status_for_client,
     get_transactional_message_status_for_client,
@@ -1640,12 +1643,15 @@ def _bearer_is_operator_key(header):
     return scheme.lower() == "bearer" and token.strip().startswith(OPERATOR_KEY_PREFIX)
 
 
-def json_request_body(request):
+def json_request_body(request, *, max_bytes=None):
     try:
-        if not request.body:
+        body = request.body if max_bytes is None else request.read(max_bytes + 1)
+        if max_bytes is not None and len(body) > max_bytes:
+            raise ApiValidationError({"body": "too_large"}, status_code=413)
+        if not body:
             return {}
-        parsed = json.loads(request.body.decode("utf-8"))
-    except json.JSONDecodeError as exc:
+        parsed = json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
         raise ApiValidationError({"body": "invalid_json"}) from exc
 
     if not isinstance(parsed, dict):
@@ -2007,6 +2013,44 @@ def api_contact_preferences(request):
         return validation_error_response(exc)
 
     return JsonResponse(payload, status=200)
+
+
+CONTACT_PREFERENCE_BATCH_REQUESTS_PER_MINUTE = 20
+
+
+@csrf_exempt
+def api_contact_preferences_batch(request):
+    if request.method != "POST":
+        return method_not_allowed_response(["POST"])
+
+    client, error_response = authenticate_api_request(request)
+    if error_response:
+        return error_response
+
+    # Cap the batch amplification per client in each web worker. The existing
+    # edge limits still apply across workers.
+    minute, seconds = divmod(int(timezone.now().timestamp()), 60)
+    rate_key = f"contact-preferences-batch:{client.pk}:{minute}"
+    cache.add(rate_key, 0, timeout=120)
+    try:
+        count = cache.incr(rate_key)
+    except ValueError:
+        # A concurrent cache eviction removed this window's counter.
+        count = CONTACT_PREFERENCE_BATCH_REQUESTS_PER_MINUTE + 1
+    if count > CONTACT_PREFERENCE_BATCH_REQUESTS_PER_MINUTE:
+        return JsonResponse(
+            {"error": {"code": "rate_limited"}},
+            status=429,
+            headers={"Retry-After": str(60 - seconds)},
+        )
+
+    try:
+        body = json_request_body(request, max_bytes=CONTACT_PREFERENCE_BATCH_MAX_BODY)
+        payload = get_contact_preferences_batch_for_client(body, client)
+    except ApiValidationError as exc:
+        return validation_error_response(exc)
+
+    return JsonResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 @csrf_exempt
