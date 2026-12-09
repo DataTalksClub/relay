@@ -6,6 +6,7 @@ Uses only the standard library (``urllib``) so the CLI installs fast and light.
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -13,13 +14,27 @@ from typing import Any
 
 from . import __version__
 
+_SECRET_PATTERNS = (
+    (re.compile(r"relay_[A-Za-z0-9_-]+"), "relay_[REDACTED]"),
+    (re.compile(r"((?:Authorization\s*:\s*)?Bearer\s+)(\S+)", re.IGNORECASE), r"\1[REDACTED]"),
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Remove Relay API credentials from CLI error text."""
+    redacted = str(text)
+    for pattern, replacement in _SECRET_PATTERNS:
+        redacted = pattern.sub(replacement, redacted)
+    return redacted
+
 
 class ApiError(Exception):
     """A non-2xx response (or transport failure) from the Relay API."""
 
     def __init__(self, message: str, *, status: int | None = None, code: str = "", fields: dict | None = None):
-        super().__init__(message)
-        self.message = message
+        safe_message = redact_secrets(message)
+        super().__init__(safe_message)
+        self.message = safe_message
         self.status = status
         self.code = code
         self.fields = fields or {}

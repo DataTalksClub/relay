@@ -33,3 +33,21 @@ def test_bare_403_is_reported_as_edge_block_not_app_auth():
     assert "rate limit" in edge.message
     app = _error_from_response(403, b'{"error": {"code": "forbidden"}}')
     assert app.code == "forbidden"
+
+
+def test_api_error_redacts_relay_credentials():
+    secret = "relay_SuperSecretToken123456"
+    admin_secret = "relay_admin_SuperSecretAdmin789"
+    err = _error_from_response(
+        401,
+        (
+            f'{{"error": {{"code": "unauthorized", '
+            f'"message": "Rejected Authorization: Bearer {secret} and {admin_secret}"}}}}'
+        ).encode("utf-8"),
+    )
+    assert secret not in err.message
+    assert admin_secret not in err.message
+    assert secret not in str(err)
+    assert admin_secret not in str(err)
+    assert "relay_[REDACTED]" in err.message
+    assert "Bearer [REDACTED]" in err.message
