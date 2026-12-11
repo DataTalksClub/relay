@@ -1,4 +1,5 @@
 import socket
+import ssl
 import urllib.request
 
 import pytest
@@ -72,6 +73,24 @@ def test_safe_urlopen_uses_checked_address_and_no_redirect_handler(monkeypatch):
         handler for handler in captured["handlers"] if isinstance(handler, safe_fetch._PinnedHTTPSHandler)
     )
     assert pinned._addresses == ("8.8.8.8",)
+
+
+def test_pinned_https_handler_opens_with_hostname_verification(monkeypatch):
+    handler = safe_fetch._PinnedHTTPSHandler(addresses=("8.8.8.8",))
+    request = urllib.request.Request("https://example.com/resource")
+    response = object()
+
+    def fake_do_open(connection_factory, outbound, **connection_args):
+        assert outbound is request
+        connection = connection_factory(outbound.host, **connection_args)
+        assert connection.host == "example.com"
+        assert connection._addresses == ("8.8.8.8",)
+        assert connection._context.check_hostname is True
+        assert connection._context.verify_mode == ssl.CERT_REQUIRED
+        return response
+
+    monkeypatch.setattr(handler, "do_open", fake_do_open)
+    assert handler.https_open(request) is response
 
 
 def test_pinned_connection_connects_to_resolved_ip_and_keeps_hostname_for_tls(monkeypatch):
