@@ -456,7 +456,10 @@ def send_transactional_email_to_recipient_list_for_client(list_key, data, authen
 def send_transactional_email_to_transient_recipient_list_for_client(data, authenticated_client):
     payload = validate_transient_recipient_list_send_payload(data, authenticated_client)
     template = get_transactional_template(authenticated_client, payload["template_key"])
-    source = resolve_render_source(template)
+    # An explicit template_version pins the batch to exactly that published
+    # version (404 when it does not exist); without one, the latest published
+    # version renders, as before.
+    source = resolve_render_source(template, payload["template_version"])
     sender = resolve_sender_email(
         authenticated_client,
         sender_id_for_payload(payload, template),
@@ -496,6 +499,7 @@ def send_transactional_email_to_transient_recipient_list_for_client(data, authen
                 "metadata": payload["metadata"]
                 | {
                     "transient_recipient_list_key": payload["list_key"],
+                    TRANSIENT_BATCH_KEY: payload["idempotency_key"],
                     "source_object_key": member["source_object_key"],
                     "transient_member_metadata": member["metadata"],
                     "audience": payload["audience"].slug,
@@ -575,12 +579,101 @@ def send_transactional_email_to_transient_recipient_list_for_client(data, authen
             "active_member_count": len(active_members),
         },
         "template_key": template.key,
+        "template_version": source.version_number,
         "idempotency_key": payload["idempotency_key"],
         "created_count": created_count,
         "enqueued_count": enqueued_count,
         "skipped_count": skipped_count,
         "idempotent_replay_count": idempotent_replay_count,
         "skipped": skipped,
+    }
+
+
+#: Message metadata key that binds every message of one transient batch to the
+#: batch's base idempotency key, for aggregate readback and cancel.
+TRANSIENT_BATCH_KEY = "transient_batch_key"
+#: ``last_error`` (and SKIPPED event reason) of a message withdrawn before send.
+TRANSIENT_BATCH_CANCELLED = "batch_cancelled"
+
+
+def transient_batch_messages(client, batch_key):
+    return TransactionalMessage.objects.filter(client=client, **{f"metadata__{TRANSIENT_BATCH_KEY}": batch_key})
+
+
+def validate_transient_batch_key(value):
+    if not isinstance(value, str) or not value.strip():
+        raise ApiValidationError({"idempotency_key": "required"})
+    if len(value) > 255:
+        raise ApiValidationError({"idempotency_key": "invalid"})
+    return value.strip()
+
+
+def transient_batch_readback_for_client(batch_key, authenticated_client):
+    """Aggregate status of one transient batch, keyed by its base idempotency key.
+
+    Counts only, no recipient addresses: status, skip reasons, and the template
+    key/version every message rendered.
+    """
+    batch_key = validate_transient_batch_key(batch_key)
+    rows = list(
+        transient_batch_messages(authenticated_client, batch_key).values_list(
+            "status", "last_error", "template_key", "template_version", "created_at", "updated_at"
+        )
+    )
+    if not rows:
+        raise ApiValidationError({"idempotency_key": "not_found"}, status_code=404)
+    status_counts = {}
+    skip_reasons = {}
+    for status, last_error, *_ in rows:
+        status_counts[status] = status_counts.get(status, 0) + 1
+        if status == TransactionalMessageStatus.SKIPPED:
+            reason = last_error or "unknown"
+            skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
+    return {
+        "idempotency_key": batch_key,
+        "message_count": len(rows),
+        "status_counts": status_counts,
+        "skip_reasons": skip_reasons,
+        "template_keys": sorted({row[2] for row in rows}),
+        "template_versions": sorted({row[3] for row in rows if row[3] is not None}),
+        "pending_count": status_counts.get(TransactionalMessageStatus.QUEUED, 0)
+        + status_counts.get(TransactionalMessageStatus.SENDING, 0),
+        "first_created_at": isoformat(min(row[4] for row in rows)),
+        "last_updated_at": isoformat(max(row[5] for row in rows)),
+    }
+
+
+def cancel_transient_batch_for_client(batch_key, authenticated_client):
+    """Withdraw every not-yet-claimed message of one transient batch.
+
+    Only QUEUED messages are withdrawn: under the same row lock the sender
+    takes, each becomes SKIPPED with reason ``batch_cancelled``, which the
+    sender acknowledges without sending. A message already claimed (SENDING)
+    or finished is left alone and reported. Repeating the cancel is a no-op.
+    """
+    batch_key = validate_transient_batch_key(batch_key)
+    batch = transient_batch_messages(authenticated_client, batch_key)
+    if not batch.exists():
+        raise ApiValidationError({"idempotency_key": "not_found"}, status_code=404)
+    cancelled_count = 0
+    with transaction.atomic():
+        queued = list(
+            batch.select_for_update(of=("self",)).filter(status=TransactionalMessageStatus.QUEUED).order_by("id")
+        )
+        for message in queued:
+            message.status = TransactionalMessageStatus.SKIPPED
+            message.last_error = TRANSIENT_BATCH_CANCELLED
+            message.save(update_fields=["status", "last_error", "updated_at"])
+            append_transactional_event(
+                message,
+                EmailEventType.SKIPPED,
+                {"reason": TRANSIENT_BATCH_CANCELLED, TRANSIENT_BATCH_KEY: batch_key},
+            )
+            cancelled_count += 1
+    readback = transient_batch_readback_for_client(batch_key, authenticated_client)
+    return readback | {
+        "cancelled_count": cancelled_count,
+        "not_cancellable_count": readback["status_counts"].get(TransactionalMessageStatus.SENDING, 0),
     }
 
 
@@ -868,10 +961,17 @@ def validate_transient_recipient_list_send_payload(data, authenticated_client):
     if errors:
         raise ApiValidationError(errors)
 
+    template_version = data.get("template_version")
+    if template_version is not None and (
+        isinstance(template_version, bool) or not isinstance(template_version, int) or template_version < 1
+    ):
+        raise ApiValidationError({"template_version": "invalid"})
+
     return payload | {
         "members": clean_members,
         "list_key": list_key,
         "list_name": list_name.strip(),
+        "template_version": template_version,
     }
 
 
