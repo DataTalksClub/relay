@@ -20,7 +20,11 @@ from django.core.validators import URLValidator
 from mailing.models import EmailTemplate, EmailTemplateVersion
 from mailing.services.api import ApiValidationError, isoformat
 from mailing.services.transactional_catalog import normalize_required_context
-from mailing.services.transactional_markdown import render_email_markdown, wrap_email_html
+from mailing.services.transactional_markdown import (
+    email_html_to_text,
+    render_email_markdown,
+    wrap_email_html,
+)
 from mailing.services.transactional_rendering import render_template_string
 
 
@@ -155,24 +159,26 @@ def render_source_message_fields(source, context, *, sender_id=""):
 
     Markdown templates follow the donor render order: Django-template context
     substitution first, then markdown to HTML, then the CLIENT'S OWN layout
-    shell. The text part carries the substituted markdown source plus any
-    version-approved layout actions.
+    shell. The text part is read from that same rendered body HTML (links as
+    ``label (url)``, no markup or markdown syntax) plus any version-approved
+    layout actions.
     """
     subject = render_template_string(source.subject, context)
     if source.markdown_body:
         rendered_body = render_template_string(source.markdown_body, context)
+        body_html = render_email_markdown(rendered_body)
         layout_context = validate_markdown_layout_context(source, context)
         return {
             "subject": subject,
             "html_body": wrap_email_html(
                 subject,
-                render_email_markdown(rendered_body),
+                body_html,
                 client=source.template.client,
                 sender_id=sender_id,
                 markdown_layout_context=layout_context,
             ),
             "text_body": markdown_plain_text(
-                source, rendered_body, layout_context, sender_id=sender_id
+                source, email_html_to_text(body_html), layout_context, sender_id=sender_id
             ),
         }
     return {

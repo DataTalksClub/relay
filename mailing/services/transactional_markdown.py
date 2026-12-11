@@ -13,9 +13,15 @@ render exactly like they did in the donor site:
    (``EmailLayout.layout_html``) with that client's header and footer.
    A client without a layout fails loudly with ``MissingEmailLayout``:
    there is no shared Relay-branded shell and no generic default shell.
+
+The plain-text part is derived from the same rendered body HTML
+(:func:`email_html_to_text`), never from the markdown source: a source line
+may hold raw HTML (an imported button ``<table>``) or ``[label](url)``
+syntax that a reader of the text part must not see.
 """
 
 import re
+from html.parser import HTMLParser
 from urllib.parse import urlparse
 
 import markdown as markdown_lib
@@ -149,3 +155,110 @@ def wrap_email_html(
         markdown_layout_context=markdown_layout_context,
     )
     return html
+
+
+BLOCK_TAGS = frozenset(
+    "address article aside blockquote dd div dl dt figcaption figure footer "
+    "h1 h2 h3 h4 h5 h6 header hr li main ol p pre section table tbody td "
+    "tfoot th thead tr ul".split()
+)
+SKIPPED_TAGS = frozenset({"head", "script", "style", "title"})
+HORIZONTAL_SPACE_RE = re.compile(r"[^\S\n]+")
+# Survives the whitespace cleanup so nested list items keep their indent.
+LIST_INDENT = "\x00"
+
+
+class _EmailTextParser(HTMLParser):
+    """Collect readable paragraphs from rendered email body HTML."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.blocks = []
+        self.current = []
+        self.lists = []
+        self.links = []
+        self.skip_depth = 0
+        self.pre_depth = 0
+
+    def flush(self):
+        text = "".join(self.current)
+        self.current = []
+        self.links = [(href, 0) for href, _start in self.links]
+        if self.pre_depth:
+            text = text.strip("\n")
+        else:
+            lines = (HORIZONTAL_SPACE_RE.sub(" ", line).strip() for line in text.split("\n"))
+            text = "\n".join(line for line in lines if line).replace(LIST_INDENT, "   ")
+        if text.strip():
+            self.blocks.append(text)
+
+    def handle_starttag(self, tag, attrs):
+        if tag in SKIPPED_TAGS:
+            self.skip_depth += 1
+            return
+        if self.skip_depth:
+            return
+        if tag in BLOCK_TAGS:
+            self.flush()
+        if tag == "pre":
+            self.pre_depth += 1
+        elif tag == "br":
+            self.current.append("\n")
+        elif tag in ("ol", "ul"):
+            self.lists.append([tag, 0])
+        elif tag == "li":
+            indent = LIST_INDENT * max(len(self.lists) - 1, 0)
+            if self.lists and self.lists[-1][0] == "ol":
+                self.lists[-1][1] += 1
+                self.current.append(f"{indent}{self.lists[-1][1]}. ")
+            else:
+                self.current.append(f"{indent}- ")
+        elif tag == "a":
+            self.links.append((dict(attrs).get("href") or "", len(self.current)))
+        elif tag == "img":
+            alt = dict(attrs).get("alt") or ""
+            if alt:
+                self.current.append(alt)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in ("br", "img", "hr"):
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if tag in SKIPPED_TAGS:
+            self.skip_depth = max(self.skip_depth - 1, 0)
+            return
+        if self.skip_depth:
+            return
+        if tag == "a" and self.links:
+            href, start = self.links.pop()
+            label = " ".join("".join(self.current[start:]).split())
+            href = href.strip()
+            shown = href.removeprefix("mailto:")
+            if href.lower().startswith(("http://", "https://", "mailto:")) and shown != label:
+                self.current.append(f" ({shown})" if label else shown)
+        if tag in ("ol", "ul") and self.lists:
+            self.lists.pop()
+        if tag in BLOCK_TAGS:
+            self.flush()
+        if tag == "pre":
+            self.pre_depth = max(self.pre_depth - 1, 0)
+
+    def handle_data(self, data):
+        if not self.skip_depth:
+            self.current.append(data)
+
+
+def email_html_to_text(body_html):
+    """Readable plain text for a rendered email body.
+
+    Links read ``label (url)``, list items keep their number or dash,
+    ``<br>`` keeps its line break and blocks become paragraphs. Tags, raw
+    markup and markdown syntax never reach the text part.
+    """
+    parser = _EmailTextParser()
+    parser.feed(body_html or "")
+    parser.close()
+    parser.flush()
+    return "\n\n".join(parser.blocks)

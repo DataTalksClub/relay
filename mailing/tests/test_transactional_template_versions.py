@@ -589,8 +589,9 @@ def test_markdown_send_wraps_body_in_email_shell_with_footer(
     assert "Relay" not in message.html_body
     assert "<h1>Hi Ada</h1>" in message.html_body
     assert "email-footer" in message.html_body
-    # Text part carries the substituted markdown source, not HTML.
-    assert "# Hi Ada" in message.text_body
+    # Text part is read from the rendered body: no HTML, no markdown syntax.
+    assert message.text_body.startswith("Hi Ada")
+    assert "# Hi Ada" not in message.text_body
     assert "<h1>" not in message.text_body
 
 
