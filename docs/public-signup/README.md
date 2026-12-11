@@ -58,3 +58,29 @@ why the one-time email was sent.
 
 The Mailchimp HTML (46 KB of inline layout) was not used: CloudFront in front
 of relay.datatalks.club answers 403 to request bodies that large.
+
+## Unslop waitlist (double opt-in)
+
+`unslop` is the waitlist behind https://alexeygrigorev.com/unslop/. It has its own organization, audience and
+client `unslop` (nothing shared with dtc-courses), sender `Alexey Grigorev <alexey@datatalks.club>` and template
+`unslop-confirm` (`templates/unslop/unslop-confirm.md`). Production env (Coolify):
+
+```text
+RELAY_PUBLIC_LISTS=... ;unslop org=unslop client=unslop audience=unslop category=newsletter template=unslop-confirm confirm_base=https://alexeygrigorev.com/unslop/confirm/
+RELAY_PUBLIC_SUBSCRIBE_ORIGINS=...,https://alexeygrigorev.com
+```
+
+then `python manage.py provision_public_signup`.
+
+## Undo: erase a test subscriber
+
+An address that signed up (or a test address) is removed, not marked unsubscribed:
+
+```bash
+python manage.py erase_public_subscriber --client unslop --email test@example.com --operator <you> --dry-run
+python manage.py erase_public_subscriber --client unslop --email test@example.com --operator <you>   --reason "<why>" --confirm
+```
+
+It does what `POST /api/contacts/erase` does (subscriptions, preferences, tags and consent evidence deleted,
+message history anonymized) and writes an `OperatorAudit` row without the address. `--audience` defaults to the
+client slug.

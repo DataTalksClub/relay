@@ -14,11 +14,13 @@ from mailing.services.transactional_catalog import normalize_required_context
 SENDERS = {
     "pocketshell": ("hello", "PocketShell <hello@pocketshell.io>"),
     "agent-git-lab": ("hello", "Agent Git Lab <hello@datatalks.club>"),
+    "unslop": ("alexey", "Alexey Grigorev <alexey@datatalks.club>"),
 }
 
 NAMES = {
     "pocketshell": "PocketShell",
     "agent-git-lab": "Agent Git Lab",
+    "unslop": "Unslop",
 }
 
 

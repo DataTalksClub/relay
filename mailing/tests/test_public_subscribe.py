@@ -384,3 +384,23 @@ def test_default_public_list_is_the_datatalks_newsletter():
     assert spec.optin == "single"
     assert spec.template_key == "newsletter-welcome"
     assert "https://www.datatalks.club" in settings.RELAY_PUBLIC_SUBSCRIBE_ORIGINS
+
+
+UNSLOP = (
+    "unslop org=unslop client=unslop audience=unslop category=newsletter template=unslop-confirm "
+    "confirm_base=https://alexeygrigorev.com/unslop/confirm/"
+)
+
+
+@override_settings(RELAY_PUBLIC_LISTS=UNSLOP)
+def test_provision_public_signup_creates_unslop_in_its_own_audience():
+    call_command("provision_public_signup")
+
+    unslop = Client.objects.get(slug="unslop")
+    assert unslop.organization.slug == "unslop"
+    assert Audience.objects.get(slug="unslop").organization_id == unslop.organization_id
+    assert unslop.sender_emails == [{"id": "alexey", "email": "Alexey Grigorev <alexey@datatalks.club>"}]
+    template = EmailTemplate.objects.get(client=unslop, key="unslop-confirm")
+    assert "confirm_url" in template.markdown_body
+    assert "Nothing else is sent unless you confirm" in template.markdown_body
+    assert template.is_active is True
