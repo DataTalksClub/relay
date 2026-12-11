@@ -423,6 +423,32 @@ on replay. The transient list send
 (`POST /api/transient-recipient-lists/transactional-send`) returns the same
 array.
 
+#### Transient batch controls
+
+A transient list send is one batch, identified by its base `idempotency_key`.
+For a one-off service batch the operator can:
+
+- **Pin the template version.** Pass `template_version` (a positive integer)
+  in the send request. Every message renders exactly that published version,
+  even if a newer one is published meanwhile; an unknown version returns 404
+  `{"template_version": "not_found"}` and creates nothing. Without it, the
+  latest published version renders. The response reports `template_version`.
+- **Read the batch back.** `GET /api/transient-recipient-lists/batches/<idempotency_key>`
+  returns aggregate counts only, with no addresses: `message_count`,
+  `status_counts`, `pending_count` (queued plus sending), `skip_reasons`,
+  `template_keys`, `template_versions`, `first_created_at` and `last_updated_at`.
+  It returns 404 when the calling client has no such batch.
+- **Cancel before delivery.** `POST /api/transient-recipient-lists/batches/<idempotency_key>/cancel`
+  withdraws every message that is still `queued`: under the sender's row lock,
+  each becomes `skipped` with reason `batch_cancelled` and a `skipped` event,
+  and the sender acknowledges it without sending. Messages already `sending`
+  or finished are left alone and counted in `not_cancellable_count`. The
+  response is the readback plus `cancelled_count`. Repeating the cancel is a
+  no-op.
+
+Replaying the same send with the same `idempotency_key` creates and enqueues
+nothing new (`idempotent_replay_count`).
+
 The request can include `list` and `members`. When `members` is present, Datamailer syncs the recipient list before sending. The default `member_sync` mode is `reconcile`, which marks existing active members absent from the request as removed. Use `member_sync=upsert` to only add or update the provided members. Each member's metadata is merged into that recipient's template context and is also available under `member`.
 
 ```json

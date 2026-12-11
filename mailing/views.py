@@ -210,6 +210,7 @@ from mailing.services.tokens import get_recipient_by_unsubscribe_token, is_test_
 from mailing.services.tracking import TRANSPARENT_GIF, apply_resubscribe, apply_unsubscribe, record_click, record_open
 from mailing.services.transactional import (
     TransactionalSendRejected,
+    cancel_transient_batch_for_client,
     confirm_category_verification_for_client,
     get_transactional_template_versions_for_client,
     preview_transactional_template_for_client,
@@ -219,6 +220,7 @@ from mailing.services.transactional import (
     send_transactional_email_to_recipient_list_for_client,
     send_transactional_email_to_transient_recipient_list_for_client,
     test_send_transactional_template_for_client,
+    transient_batch_readback_for_client,
 )
 from mailing.services.transactional_catalog import (
     catalog_context,
@@ -2388,6 +2390,39 @@ def api_transient_recipient_list_transactional_send(request):
         return validation_error_response(exc)
 
     return JsonResponse(payload, status=202)
+
+
+def api_transient_batch(request, idempotency_key):
+    if request.method != "GET":
+        return method_not_allowed_response(["GET"])
+
+    client, error_response = authenticate_api_request(request)
+    if error_response:
+        return error_response
+
+    try:
+        payload = transient_batch_readback_for_client(idempotency_key, client)
+    except ApiValidationError as exc:
+        return validation_error_response(exc)
+
+    return JsonResponse(payload, status=200)
+
+
+@csrf_exempt
+def api_transient_batch_cancel(request, idempotency_key):
+    if request.method != "POST":
+        return method_not_allowed_response(["POST"])
+
+    client, error_response = authenticate_api_request(request)
+    if error_response:
+        return error_response
+
+    try:
+        payload = cancel_transient_batch_for_client(idempotency_key, client)
+    except ApiValidationError as exc:
+        return validation_error_response(exc)
+
+    return JsonResponse(payload, status=200)
 
 
 @csrf_exempt
