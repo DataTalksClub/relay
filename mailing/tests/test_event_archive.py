@@ -33,6 +33,7 @@ from mailing.services.event_archive import (
     backfill_mailchimp_opens,
     encode_event,
     event_source,
+    load_manifest,
     manifest_files_for_range,
     pending_rollup_days,
     rehydrate_event_range,
@@ -232,6 +233,19 @@ def test_manifest_range_filter():
     ]}
     selected = manifest_files_for_range(manifest, date(2026, 1, 10), date(2026, 1, 31))
     assert [entry["key"] for entry in selected] == ["b"]
+
+
+def test_load_manifest_bootstraps_empty_on_access_denied_missing_key(fake_s3):
+    real_get = fake_s3.get_object
+
+    def denied(*args, **kwargs):
+        raise ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+
+    fake_s3.get_object = denied
+    try:
+        assert load_manifest(fake_s3) == {"version": 1, "files": []}
+    finally:
+        fake_s3.get_object = real_get
 
 
 @pytest.fixture

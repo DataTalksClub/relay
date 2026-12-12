@@ -232,7 +232,16 @@ def load_manifest(client):
         response = client.get_object(Bucket=archive_bucket(), Key=manifest_key())
         manifest = json.loads(response["Body"].read().decode("utf-8"))
     except ClientError as exc:
-        if exc.response.get("Error", {}).get("Code") == "NoSuchKey":
+        code = exc.response.get("Error", {}).get("Code", "")
+        if code == "NoSuchKey":
+            return {"version": MANIFEST_VERSION, "files": []}
+        if code == "AccessDenied":
+            # Without s3:ListBucket (not granted, by design), S3 answers a
+            # GetObject on a MISSING key with 403 instead of 404. The first
+            # run bootstraps the manifest: proceed empty, and let the
+            # manifest save (a PutObject, which is granted) prove writability
+            # before anything is deleted.
+            logger.warning("event archive manifest not readable; bootstrapping empty (%s)", code)
             return {"version": MANIFEST_VERSION, "files": []}
         raise
     if manifest.get("version") != MANIFEST_VERSION or not isinstance(manifest.get("files"), list):
