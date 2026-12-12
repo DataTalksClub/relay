@@ -368,8 +368,12 @@ def rollup_engagement_day(day):
         erased = isinstance(metadata, dict) and bool(
             metadata.get("erased") or metadata.get("source_history_erased"))
         if event_type in (EmailEventType.OPEN, EmailEventType.CLICK) and contact_id and not erased:
-            counts = monthly_counts.setdefault((contact_id, audience_id, client_id), [0, 0])
-            counts[0 if event_type == EmailEventType.OPEN else 1] += 1
+            # Transactional events carry a client but no audience; they stay
+            # out of the audience-scoped monthly table (their message rows
+            # keep first open/click forever). Extremes are scope-agnostic.
+            if audience_id and client_id:
+                counts = monthly_counts.setdefault((contact_id, audience_id, client_id), [0, 0])
+                counts[0 if event_type == EmailEventType.OPEN else 1] += 1
             slot = extremes.setdefault(contact_id, {})
             if event_type == EmailEventType.OPEN:
                 slot["first_open_at"] = min(slot.get("first_open_at") or created_at, created_at)

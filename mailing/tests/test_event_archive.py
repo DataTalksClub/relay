@@ -74,9 +74,10 @@ def scope(db):
 
 def make_event(scope, event_type, days_ago, **kwargs):
     contact = kwargs.pop("contact", scope["contact"])
+    audience = kwargs.pop("audience", scope["audience"])
     event = EmailEvent.objects.create(
         campaign=scope["campaign"], contact=contact, client=scope["client"],
-        audience=scope["audience"], event_type=event_type,
+        audience=audience, event_type=event_type,
         url=kwargs.pop("url", ""), metadata=kwargs.pop("metadata", {}), **kwargs)
     at = timezone.now() - timedelta(days=days_ago)
     EmailEvent.objects.filter(pk=event.pk).update(created_at=at)
@@ -347,3 +348,14 @@ def test_monthly_rollup_accumulates_across_sources(scope):
     rollup_engagement_day(day)
     month = ContactMonthlyEngagement.objects.get(contact=scope["contact"])
     assert (month.opens, month.clicks) == (6, 0)
+
+
+def test_rollup_skips_audienceless_rows_in_monthly_but_keeps_extremes(scope):
+    transactional = make_event(scope, EmailEventType.OPEN, 40, audience=None)
+    assert transactional.audience_id is None
+    day = transactional.created_at.date()
+    result = rollup_engagement_day(day)
+    assert result["events"] >= 1
+    assert not ContactMonthlyEngagement.objects.exists()
+    summary = ContactEngagementSummary.objects.get(contact=scope["contact"])
+    assert summary.first_open_at is not None and summary.last_open_at is not None
