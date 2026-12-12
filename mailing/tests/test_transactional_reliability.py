@@ -185,6 +185,9 @@ def test_alert_webhook_failure_does_not_stop_scheduler_or_leak_url(message, sett
 
 
 def test_scheduler_checks_queued_age_every_pass():
-    with patch("jobs.management.commands.run_relay_scheduler.alert_stuck_transactional_messages") as alert:
+    with patch("jobs.management.commands.run_relay_scheduler.alert_stuck_transactional_messages") as alert, \
+         patch("jobs.management.commands.run_relay_scheduler.prune_finished_task_results", return_value=0), \
+         patch("jobs.management.commands.run_relay_scheduler.rollup_engagement_summaries", return_value=(0, 0)), \
+         patch("jobs.management.commands.run_relay_scheduler.archive_old_email_events", return_value={"deleted_rows": 0}):
         call_command("run_relay_scheduler", once=True, verbosity=0)
     alert.assert_called_once_with()

@@ -11,6 +11,7 @@ from mailing.models import (
     CampaignRecipientSkipReason,
     CampaignRecipientStatus,
     Contact,
+    ContactMonthlyEngagement,
     EmailEvent,
     EmailEventType,
     EmailValidationStatus,
@@ -126,15 +127,19 @@ def scoped_health_summary(audience, client):
     contacts = Contact.objects.filter(id__in=member_subs.values("contact_id"))
     rec_scope = CampaignRecipient.objects.filter(campaign__audience=audience, campaign__client=client).order_by()
     evt_scope = EmailEvent.objects.filter(audience=audience, client=client).order_by()
+    # Rolled-up monthly engagement covers opens/clicks whose raw events have
+    # moved to the S3 Parquet archive; the recipient columns cover campaign
+    # mail and the live event scope covers the recent window.
+    month_scope = ContactMonthlyEngagement.objects.filter(audience=audience, client=client).order_by()
     sent = Q(id__in=rec_scope.filter(sent_at__isnull=False).values("contact_id")) | Q(
         id__in=rec_scope.filter(status="sent").values("contact_id")
     )
     opened = Q(id__in=rec_scope.filter(first_opened_at__isnull=False).values("contact_id")) | Q(
         id__in=evt_scope.filter(event_type=EmailEventType.OPEN).values("contact_id")
-    )
+    ) | Q(id__in=month_scope.filter(opens__gt=0).values("contact_id"))
     clicked = Q(id__in=rec_scope.filter(first_clicked_at__isnull=False).values("contact_id")) | Q(
         id__in=evt_scope.filter(event_type=EmailEventType.CLICK).values("contact_id")
-    )
+    ) | Q(id__in=month_scope.filter(clicks__gt=0).values("contact_id"))
     definitions = [
         ("members", "Members", Q(), ""),
         (

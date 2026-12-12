@@ -259,7 +259,9 @@ Growth plan:
 
 - Keep this append-only.
 - Partition monthly when volume grows enough to make maintenance/reporting painful.
-- Archive old raw events to S3 if needed.
+- Rows older than `RELAY_EVENT_ARCHIVE_MAX_AGE_DAYS` move to S3 Parquet
+  (verified, then deleted) once the engagement rollup has folded their day
+  into the Postgres summaries. See [`docs/event-archive.md`](event-archive.md).
 
 ## Transactional Email Tables
 

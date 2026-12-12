@@ -1004,6 +1004,111 @@ class EmailEvent(models.Model):
         return f"{self.event_type} at {self.created_at}"
 
 
+class ContactMonthlyEngagement(models.Model):
+    """Per-contact per-month open/click counts rolled up from raw email_events.
+
+    Written by the scheduler-owned daily rollup (one GROUP BY per complete day),
+    never by request paths. The archive only deletes rolled-up days, so these
+    rows plus ContactEngagementSummary keep list-health and engagement filters
+    working after old raw events move to S3 Parquet. Counts exclude erased
+    (contact-less) rows.
+    """
+
+    contact = models.ForeignKey(Contact, on_delete=models.CASCADE, related_name="monthly_engagement")
+    audience = models.ForeignKey(Audience, on_delete=models.CASCADE, related_name="monthly_engagement")
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="monthly_engagement")
+    year_month = models.CharField(max_length=7, help_text="YYYY-MM of the event day (UTC).")
+    opens = models.PositiveIntegerField(default=0)
+    clicks = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        db_table = "contact_monthly_engagement"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["contact", "audience", "client", "year_month"],
+                name="unique_contact_scope_month",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["audience", "client", "year_month"], name="contact_month_scope_ym_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.contact_id} {self.year_month}: {self.opens} opens, {self.clicks} clicks"
+
+
+class ContactEngagementSummary(models.Model):
+    """Exact per-contact first/last engagement instants, maintained incrementally.
+
+    Updated by the daily rollup (min/max merge over each newly rolled day), so
+    deleting rolled-up raw events never loses these instants. Bounce/complaint/
+    unsubscribe instants keep contact diagnostics working for archived history.
+    """
+
+    contact = models.OneToOneField(
+        Contact, on_delete=models.CASCADE, primary_key=True, related_name="engagement_summary"
+    )
+    first_open_at = models.DateTimeField(null=True, blank=True)
+    last_open_at = models.DateTimeField(null=True, blank=True)
+    first_click_at = models.DateTimeField(null=True, blank=True)
+    last_click_at = models.DateTimeField(null=True, blank=True)
+    last_bounce_at = models.DateTimeField(null=True, blank=True)
+    last_complaint_at = models.DateTimeField(null=True, blank=True)
+    last_unsubscribe_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "contact_engagement_summary"
+
+    def __str__(self):
+        return f"engagement summary for contact {self.contact_id}"
+
+
+class CampaignLinkStat(models.Model):
+    """Per-campaign per-link click totals surviving the raw-event archive.
+
+    Totals are exact (accumulated from complete rolled-up days). Unique
+    clickers is a documented approximation: day-uniques summed across days,
+    so a contact clicking the same link on two different days counts twice.
+    For single-send newsletters that cross-day repeat is negligible, and
+    recent (unarchived) campaigns are always computed exactly from live
+    events; the view unions both and prefers live rows when no summary exists.
+    """
+
+    campaign = models.ForeignKey(Campaign, on_delete=models.CASCADE, related_name="link_stats")
+    url = models.URLField(max_length=2048)
+    total_clicks = models.PositiveIntegerField(default=0)
+    unique_clickers = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "campaign_link_stats"
+        constraints = [
+            models.UniqueConstraint(fields=["campaign", "url"], name="unique_campaign_link_stat"),
+        ]
+
+    def __str__(self):
+        return f"{self.campaign_id} {self.url}: {self.total_clicks} clicks"
+
+
+class EngagementRollupDay(models.Model):
+    """Ledger of event days fully rolled into the engagement summaries.
+
+    The archive may only delete days present here: presence means every event
+    of that UTC day is folded into ContactMonthlyEngagement (and the other
+    summaries), so deleting the raw rows loses nothing the summaries need.
+    """
+
+    day = models.DateField(primary_key=True, help_text="UTC event date already rolled up.")
+    rolled_up_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "engagement_rollup_days"
+
+    def __str__(self):
+        return f"rolled up {self.day}"
+
+
 class CallbackEndpoint(TimeStampedModel):
     """Tenant-scoped callback destination and signing secret.
 

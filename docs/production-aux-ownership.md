@@ -63,8 +63,13 @@ retried the next day, so hygiene can never break scheduling.
 `campaign_recipients` (suppression/unsubscribe state — legal/compliance
 weight), contacts, subscriptions, callback outboxes, `jobs_*` schedule/job
 rows. Retention for business data is a separate policy decision, not this
-sweep. At 76 MB for `email_events` (Aug–Oct) and 275 MB total DB on a 242 GB
-disk, there is no disk-pressure case for pruning business rows.
+sweep. Old raw `email_events` leave Postgres through the scheduler-owned S3
+Parquet archive instead of pruning: rows older than
+`RELAY_EVENT_ARCHIVE_MAX_AGE_DAYS` move to verified Parquet under
+`RELAY_EVENT_ARCHIVE_S3_PREFIX` only after the engagement rollup folds their
+day into the Postgres summaries, then the verified rows are deleted. S3 is
+the archive; per-campaign/per-contact summaries stay queryable. See
+[`event-archive.md`](event-archive.md).
 
 **No-dual-owner rule:** the scheduler is the single pruner. Do not add a
 Coolify scheduled task or any AWS rule pruning the same table. Live check:

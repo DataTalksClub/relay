@@ -373,6 +373,23 @@ AWS_MAX_ATTEMPTS = int_env("RELAY_AWS_MAX_ATTEMPTS", default=3)
 AWS_SES_SEND_MAX_ATTEMPTS = int_env("RELAY_AWS_SES_SEND_MAX_ATTEMPTS", default=1)
 AWS_ENDPOINT_URL = os.environ.get("AWS_ENDPOINT_URL", "")
 DMARC_READER_ROLE_ARN = os.environ.get("DMARC_READER_ROLE_ARN", "")
+# Raw email_events older than RELAY_EVENT_ARCHIVE_MAX_AGE_DAYS move to S3
+# Parquet (scheduler-owned, daily). Summary tables in Postgres
+# (ContactMonthlyEngagement, ContactEngagementSummary, CampaignLinkStat) keep
+# stats, list-health and suppression working; S3 is the full-fidelity archive.
+RELAY_EVENT_ARCHIVE_ENABLED = bool_env("RELAY_EVENT_ARCHIVE_ENABLED", default=True)
+RELAY_EVENT_ARCHIVE_MAX_AGE_DAYS = int_env("RELAY_EVENT_ARCHIVE_MAX_AGE_DAYS", default=31)
+RELAY_EVENT_ARCHIVE_S3_BUCKET = os.environ.get(
+    "RELAY_EVENT_ARCHIVE_S3_BUCKET", "aishippinglabs.com-ses-emails")
+RELAY_EVENT_ARCHIVE_S3_PREFIX = os.environ.get("RELAY_EVENT_ARCHIVE_S3_PREFIX", "relay-event-archive/")
+# Optional scoped role for archive S3 writes (DMARC pattern); empty means the
+# runtime default chain (the scheduler's static keys on Contabo).
+RELAY_EVENT_ARCHIVE_ROLE_ARN = os.environ.get("RELAY_EVENT_ARCHIVE_ROLE_ARN", "")
+RELAY_EVENT_ARCHIVE_BATCH_ROWS = int_env("RELAY_EVENT_ARCHIVE_BATCH_ROWS", default=50000)
+RELAY_EVENT_ARCHIVE_MAX_ROWS_PER_RUN = int_env("RELAY_EVENT_ARCHIVE_MAX_ROWS_PER_RUN", default=500000)
+# Daily engagement rollup (feeds the summary tables) processes at most this
+# many unrolled days per scheduler pass; the archive only deletes rolled days.
+RELAY_ENGAGEMENT_ROLLUP_DAYS_PER_RUN = int_env("RELAY_ENGAGEMENT_ROLLUP_DAYS_PER_RUN", default=7)
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/")
 try:
     _public_hostname = (urlsplit(PUBLIC_BASE_URL).hostname or "").lower().rstrip(".")

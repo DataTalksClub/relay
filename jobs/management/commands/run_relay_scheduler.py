@@ -5,10 +5,12 @@ from django.db import DatabaseError
 
 from jobs.scheduling import run_due_schedules
 from jobs.services import (
+    archive_old_email_events,
     fail_expired_leases,
     prune_finished_task_results,
     record_scheduler_heartbeat,
     recover_unenqueued_jobs,
+    rollup_engagement_summaries,
 )
 from mailing import db_retry
 from mailing.services.campaign_db_recovery import recover_campaign_db_batches
@@ -33,8 +35,9 @@ logger = logging.getLogger(__name__)
 class Command(BaseCommand):
     help = (
         "Dispatch due campaigns and Relay schedules, fail expired ack-lease tasks, recover queued "
-        "jobs that were not enqueued, and prune finished task results past retention. Each pass "
-        "records a scheduler heartbeat."
+        "jobs that were not enqueued, prune finished task results past retention, roll complete "
+        "event days into engagement summaries, and archive eligible raw email events to S3 "
+        "Parquet. Each pass records a scheduler heartbeat."
     )
 
     def add_arguments(self, parser):
@@ -51,6 +54,8 @@ class Command(BaseCommand):
         expire_stale_claims()
         reconcile_unknown_recipients()
         pruned = prune_finished_task_results()
+        rolled, folded = rollup_engagement_summaries()
+        archived = archive_old_email_events()
         alert_stuck_transactional_messages()
         check_transactional_health()
         check_ses_delivery_gap()
@@ -72,9 +77,9 @@ class Command(BaseCommand):
             recovered_jobs=recovered,
             campaigns_dispatched=len(campaigns),
         )
-        if expired or recovered or fired or campaigns or pruned:
+        if expired or recovered or fired or campaigns or pruned or rolled or archived.get("deleted_rows"):
             self.stdout.write(
-                f"leases_expired={expired} recovered={recovered} schedules_fired={len(fired)} campaigns_dispatched={len(campaigns)} task_results_pruned={bool(pruned)}"
+                f"leases_expired={expired} recovered={recovered} schedules_fired={len(fired)} campaigns_dispatched={len(campaigns)} task_results_pruned={bool(pruned)} engagement_days_rolled={rolled} archived_rows={archived.get('deleted_rows', 0)}"
             )
 
     def handle(self, *args, **options):

@@ -27,6 +27,8 @@ def _patched_pass(**overrides):
         "jobs.management.commands.run_relay_scheduler.run_due_schedules": [],
         "jobs.management.commands.run_relay_scheduler.dispatch_due_campaigns": [],
         "jobs.management.commands.run_relay_scheduler.prune_finished_task_results": False,
+        "jobs.management.commands.run_relay_scheduler.rollup_engagement_summaries": (0, 0),
+        "jobs.management.commands.run_relay_scheduler.archive_old_email_events": {"deleted_rows": 0},
         "jobs.management.commands.run_relay_scheduler.alert_stuck_transactional_messages": None,
         "jobs.management.commands.run_relay_scheduler.check_transactional_health": None,
         "jobs.management.commands.run_relay_scheduler.check_ses_delivery_gap": None,

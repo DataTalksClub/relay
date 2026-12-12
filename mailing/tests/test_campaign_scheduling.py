@@ -154,7 +154,10 @@ def test_existing_scheduler_command_dispatches_due_campaigns(campaign):
     with patch("jobs.management.commands.run_relay_scheduler.dispatch_due_campaigns", return_value=[Mock()]) as due, \
          patch("jobs.management.commands.run_relay_scheduler.run_due_schedules", return_value=[]), \
          patch("jobs.management.commands.run_relay_scheduler.fail_expired_leases", return_value=0), \
-         patch("jobs.management.commands.run_relay_scheduler.recover_unenqueued_jobs", return_value=0):
+         patch("jobs.management.commands.run_relay_scheduler.recover_unenqueued_jobs", return_value=0), \
+         patch("jobs.management.commands.run_relay_scheduler.prune_finished_task_results", return_value=0), \
+         patch("jobs.management.commands.run_relay_scheduler.rollup_engagement_summaries", return_value=(0, 0)), \
+         patch("jobs.management.commands.run_relay_scheduler.archive_old_email_events", return_value={"deleted_rows": 0}):
         output = StringIO()
         call_command("run_relay_scheduler", once=True, stdout=output)
     due.assert_called_once_with()

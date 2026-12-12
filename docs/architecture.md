@@ -151,4 +151,11 @@ Growth path:
 - Add ECS/Fargate long-running workers only if Lambda limits become painful.
 - Partition high-growth event tables.
 - Add read replica for reporting dashboards if needed.
-- Archive old raw events to S3 while keeping summary stats in Postgres.
+- Raw email events older than `RELAY_EVENT_ARCHIVE_MAX_AGE_DAYS` (default 31)
+  move to S3 Parquet under `RELAY_EVENT_ARCHIVE_S3_PREFIX`, verified by
+  sha256 round-trip and then deleted from Postgres. The scheduler-owned daily
+  engagement rollup folds each complete event day into Postgres summaries
+  first (`ContactMonthlyEngagement`, `ContactEngagementSummary`,
+  `CampaignLinkStat`), and the archive only deletes rolled-up days, so stats,
+  list-health and suppression logic keep working while the full-fidelity
+  history lives in S3. See [`docs/event-archive.md`](event-archive.md).

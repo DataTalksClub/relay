@@ -4,7 +4,7 @@ from django.db.models import Case, CharField, Count, Q, Value, When
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Cast, Coalesce, Concat
 
-from mailing.models import Campaign, EmailEvent, EmailEventType
+from mailing.models import Campaign, CampaignLinkStat, EmailEvent, EmailEventType
 
 
 def clicker_identity():
@@ -33,9 +33,16 @@ def clicker_identity():
 
 
 def campaign_link_click_stats(campaign: Campaign) -> list[dict]:
-    """Count known contacts or exact unlinked source identities once per link."""
-    return list(
-        EmailEvent.objects.filter(
+    """Count known contacts or exact unlinked source identities once per link.
+
+    Raw click events older than the archive cutoff live in S3 Parquet; their
+    contribution is kept in CampaignLinkStat (totals exact, uniques a
+    documented approximation). This unions the summary with live events, so
+    recent campaigns (no summary rows yet) read exactly as before.
+    """
+    live = {
+        row["url"]: row
+        for row in EmailEvent.objects.filter(
             campaign=campaign,
             event_type=EmailEventType.CLICK,
         )
@@ -46,8 +53,25 @@ def campaign_link_click_stats(campaign: Campaign) -> list[dict]:
             total_clicks=Count("id"),
             unique_clickers=Count(clicker_identity(), distinct=True),
         )
-        .order_by("-total_clicks", "url")
-    )
+    }
+    if not CampaignLinkStat.objects.filter(campaign=campaign).exists():
+        return sorted(live.values(), key=lambda row: (-row["total_clicks"], row["url"]))
+    merged = dict(live)
+    for stat in CampaignLinkStat.objects.filter(campaign=campaign).order_by().values(
+            "url", "total_clicks", "unique_clickers"):
+        row = merged.get(stat["url"])
+        if row is None:
+            merged[stat["url"]] = {"url": stat["url"], "total_clicks": stat["total_clicks"],
+                                   "unique_clickers": stat["unique_clickers"]}
+        else:
+            # Cross-boundary repeat clickers (same identity clicking the same
+            # link before and after the archive cutoff) count twice here; for
+            # single-send newsletters that overlap is negligible.
+            row = dict(row)
+            row["total_clicks"] = row["total_clicks"] + stat["total_clicks"]
+            row["unique_clickers"] = row["unique_clickers"] + stat["unique_clickers"]
+            merged[stat["url"]] = row
+    return sorted(merged.values(), key=lambda row: (-row["total_clicks"], row["url"]))
 
 
 def campaign_link_click_payload(campaign: Campaign) -> dict:

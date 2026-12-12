@@ -39,6 +39,14 @@ def silent_scheduler():
         "jobs.management.commands.run_relay_scheduler.fail_expired_leases", return_value=0
     ), patch(
         "jobs.management.commands.run_relay_scheduler.recover_unenqueued_jobs", return_value=0
+    ), patch(
+        "jobs.management.commands.run_relay_scheduler.prune_finished_task_results", return_value=0
+    ), patch(
+        "jobs.management.commands.run_relay_scheduler.rollup_engagement_summaries",
+        return_value=(0, 0),
+    ), patch(
+        "jobs.management.commands.run_relay_scheduler.archive_old_email_events",
+        return_value={"deleted_rows": 0},
     ):
         yield
 
@@ -76,6 +84,14 @@ def test_the_tick_carries_what_the_pass_did():
         "jobs.management.commands.run_relay_scheduler.fail_expired_leases", return_value=2
     ), patch(
         "jobs.management.commands.run_relay_scheduler.recover_unenqueued_jobs", return_value=3
+    ), patch(
+        "jobs.management.commands.run_relay_scheduler.prune_finished_task_results", return_value=0
+    ), patch(
+        "jobs.management.commands.run_relay_scheduler.rollup_engagement_summaries",
+        return_value=(0, 0),
+    ), patch(
+        "jobs.management.commands.run_relay_scheduler.archive_old_email_events",
+        return_value={"deleted_rows": 0},
     ):
         call_command("run_relay_scheduler", once=True, verbosity=0)
         call_command("run_relay_scheduler", once=True, verbosity=0)

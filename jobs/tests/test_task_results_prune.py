@@ -73,7 +73,13 @@ def test_scheduler_pass_invokes_the_prune_sweep():
         "jobs.management.commands.run_relay_scheduler.recover_unenqueued_jobs", return_value=0
     ), patch(
         "jobs.management.commands.run_relay_scheduler.prune_finished_task_results", return_value=1
-    ) as prune:
+    ) as prune, patch(
+        "jobs.management.commands.run_relay_scheduler.rollup_engagement_summaries",
+        return_value=(0, 0),
+    ), patch(
+        "jobs.management.commands.run_relay_scheduler.archive_old_email_events",
+        return_value={"deleted_rows": 0},
+    ):
         call_command("run_relay_scheduler", once=True, verbosity=0)
     assert prune.call_count == 1
 

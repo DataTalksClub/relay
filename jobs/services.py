@@ -17,6 +17,7 @@ from django.utils import timezone
 import taskdeck
 from jobs.models import SCHEDULER_HEARTBEAT_ID, Job, JobStatus, SchedulerHeartbeat
 from mailing.services.api_errors import ApiValidationError
+from mailing.services.event_archive import rollup_finished_engagement_days, run_event_archive
 from taskdeck.collector import DEFAULT_HEARTBEAT_TIMEOUT_S
 
 TASK_TYPE_ECHO = "system.echo"
@@ -40,6 +41,15 @@ logger = logging.getLogger(__name__)
 # could still redeliver its message. Steady state at ~1.6k results/day is
 # ~22k rows (~45 MB); without the sweep the table grows without bound
 # (33k rows / 68 MB in the first three weeks on Contabo).
+#
+# Raw email_events leave Postgres through a different door, not this sweep:
+# the scheduler-owned S3 Parquet archive (mailing.services.event_archive,
+# daily). That path moves rows older than RELAY_EVENT_ARCHIVE_MAX_AGE_DAYS
+# to verified Parquet in S3 (manifest + sha256, upload verified before any
+# delete) only after the engagement rollup has folded their day into the
+# Postgres summaries. Nothing is pruned: S3 is the archive, and
+# per-campaign/per-contact summaries stay queryable. This sweep never
+# touches email_events.
 TASK_RESULT_RETENTION_DAYS = 14
 TASK_RESULT_FAILED_RETENTION_DAYS = 14
 
@@ -48,6 +58,52 @@ TASK_RESULT_FAILED_RETENTION_DAYS = 14
 # Module-level day gate; the sweep is idempotent, so a restart that repeats a
 # day's run only deletes rows that were already eligible.
 _TASK_RESULTS_PRUNE_LAST_RUN_DATE = None
+
+# Day gates for the engagement rollup and the event archive (also
+# scheduler-owned, same no-dual-owner rule). Both are idempotent, so a
+# restart repeating a day's run only re-folds already-rolled days or archives
+# already-eligible rows.
+_ROLLUP_LAST_RUN_DATE = None
+_ARCHIVE_LAST_RUN_DATE = None
+
+
+def rollup_engagement_summaries(*, today=None):
+    """Fold complete event days into the engagement summaries, at most daily.
+
+    Returns (days_done, events_folded). Never raises: a hygiene sweep must
+    not take down the 15-second scheduler loop.
+    """
+    global _ROLLUP_LAST_RUN_DATE
+    day = today if today is not None else timezone.now().date()
+    if _ROLLUP_LAST_RUN_DATE == day:
+        return 0, 0
+    _ROLLUP_LAST_RUN_DATE = day
+    try:
+        return rollup_finished_engagement_days(today=day)
+    except Exception:
+        logger.exception("engagement rollup failed; retrying next UTC day")
+        return 0, 0
+
+
+def archive_old_email_events(*, today=None):
+    """Move eligible raw events to S3 Parquet, at most daily.
+
+    Eligible = older than RELAY_EVENT_ARCHIVE_MAX_AGE_DAYS and on a rolled-up
+    day; uploads are verified before any delete. Returns the report dict
+    (deleted_rows 0 when skipped or failed). Never raises.
+    """
+    global _ARCHIVE_LAST_RUN_DATE
+    day = today if today is not None else timezone.now().date()
+    if _ARCHIVE_LAST_RUN_DATE == day:
+        return {"deleted_rows": 0, "skipped": True}
+    _ARCHIVE_LAST_RUN_DATE = day
+    if not settings.RELAY_EVENT_ARCHIVE_ENABLED:
+        return {"deleted_rows": 0, "disabled": True}
+    try:
+        return run_event_archive(today=day)
+    except Exception:
+        logger.exception("event archive failed; retrying next UTC day")
+        return {"deleted_rows": 0, "failed": True}
 
 
 def prune_finished_task_results(*, today=None):

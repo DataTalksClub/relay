@@ -13,6 +13,7 @@ import io
 import json
 import urllib.error
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from django.conf import settings
@@ -348,7 +349,10 @@ def test_scheduler_loop_sweeps_expired_leases(relay_client):
         lease_expires_at=timezone.now() - timedelta(seconds=1),
     )
 
-    call_command("run_relay_scheduler", "--once")
+    with patch("jobs.management.commands.run_relay_scheduler.prune_finished_task_results", return_value=0), \
+         patch("jobs.management.commands.run_relay_scheduler.rollup_engagement_summaries", return_value=(0, 0)), \
+         patch("jobs.management.commands.run_relay_scheduler.archive_old_email_events", return_value={"deleted_rows": 0}):
+        call_command("run_relay_scheduler", "--once")
     job.refresh_from_db()
     assert job.status == JobStatus.FAILED
 
