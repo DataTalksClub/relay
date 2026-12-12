@@ -208,7 +208,10 @@ TASKDECK_SCHEDULES = [
     },
 ]
 
+RELAY_NOINDEX = bool_env("RELAY_NOINDEX", default=False)
+
 MIDDLEWARE = [
+    "mailing.middleware.development_noindex",
     "mailing.middleware.DatabaseOutageMiddleware",
     "mailing.middleware.DropContentLengthOnNoContent",
     "django.middleware.security.SecurityMiddleware",
@@ -651,7 +654,7 @@ RELAY_TRANSACTIONAL_MONITOR_ENABLED = os.environ.get("RELAY_TRANSACTIONAL_MONITO
 RELAY_TRANSACTIONAL_MONITOR_CLIENTS = json.loads(os.environ.get("RELAY_TRANSACTIONAL_MONITOR_CLIENTS", "{}"))
 RELAY_TRANSACTIONAL_MONITOR_FROM = os.environ.get("RELAY_TRANSACTIONAL_MONITOR_FROM", "noreply@datatalks.club")
 RELAY_TRANSACTIONAL_MONITOR_TO = os.environ.get("RELAY_TRANSACTIONAL_MONITOR_TO", "dev@dtcdev.click")
-MIDDLEWARE.insert(0, "mailing.transactional_monitor_middleware.TransactionalMonitorMiddleware")
+MIDDLEWARE.insert(1, "mailing.transactional_monitor_middleware.TransactionalMonitorMiddleware")
 
 RELAY_TRANSACTIONAL_MONITOR_MSMTP_CONFIG = os.environ.get("RELAY_TRANSACTIONAL_MONITOR_MSMTP_CONFIG", "")
 

@@ -2,6 +2,7 @@ import json
 import logging
 import sys
 
+from django.conf import settings
 from django.db import DatabaseError
 from django.http import HttpResponse, JsonResponse
 from django.views import defaults
@@ -135,6 +136,16 @@ class DatabaseOutageMiddleware:
         if isinstance(exception, DatabaseError):
             return database_error_response(request, exception)
         return None
+
+
+def development_noindex(get_response):
+    def middleware(request):
+        response = get_response(request)
+        if settings.RELAY_NOINDEX:
+            response["X-Robots-Tag"] = "noindex, nofollow"
+        return response
+
+    return middleware
 
 
 class DropContentLengthOnNoContent:

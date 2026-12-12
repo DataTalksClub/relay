@@ -31,6 +31,7 @@ services:
     restart: unless-stopped
     environment:
       DEBUG: "0"
+      RELAY_NOINDEX: "1"
       EMAIL_BACKEND: django.core.mail.backends.console.EmailBackend
       ALLOWED_HOSTS: dev.relay.datatalks.club,origin.dev.relay.datatalks.club,localhost,127.0.0.1,169.58.124.141
     command:
