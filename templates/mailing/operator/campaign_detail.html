@@ -10,8 +10,8 @@
     .campaign-overview p { margin: var(--dk-space-2) 0 0; }
     .campaign-delivery-counts { display: flex; flex-wrap: wrap; gap: var(--dk-space-6); margin: var(--dk-space-4) 0 var(--dk-space-3); }
     .campaign-delivery-counts a, .campaign-delivery-counts > div { display: grid; gap: var(--dk-space-1); color: inherit; text-decoration: none; }
-    .campaign-delivery-counts strong { font-size: var(--dk-text-page); line-height: 1.2; font-variant-numeric: tabular-nums; }
-    .campaign-delivery-counts span { color: var(--dk-text-muted); font-size: var(--dk-text-md); }
+    .campaign-delivery-counts strong { font-size: var(--dk-text-xl); line-height: 1.2; font-variant-numeric: tabular-nums; }
+    .campaign-delivery-counts span { color: var(--dk-text-muted); font-size: var(--dk-text-body); }
     .campaign-overview progress { display: block; width: 100%; height: 10px; border: 0; border-radius: 8px; overflow: hidden; background: var(--dk-border-default); accent-color: var(--dk-accent-default); }
     .campaign-overview progress::-webkit-progress-bar { background: var(--dk-border-default); border-radius: 8px; }
     .campaign-overview progress::-webkit-progress-value { background: var(--dk-accent-default); border-radius: 8px; }
@@ -22,8 +22,8 @@
     .campaign-engagement { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--dk-space-6); }
     .campaign-metric { min-width: 0; }
     .campaign-metric a { display: flex; justify-content: space-between; gap: var(--dk-space-2); margin-bottom: var(--dk-space-2); }
-    .campaign-metric p { color: var(--dk-text-muted); font-size: var(--dk-text-md); }
-    .campaign-overview-footer { display: flex; flex-wrap: wrap; gap: var(--dk-space-2) var(--dk-space-6); margin-top: var(--dk-space-4); color: var(--dk-text-muted); font-size: var(--dk-text-md); }
+    .campaign-metric p { color: var(--dk-text-muted); font-size: var(--dk-text-body); }
+    .campaign-overview-footer { display: flex; flex-wrap: wrap; gap: var(--dk-space-2) var(--dk-space-6); margin-top: var(--dk-space-4); color: var(--dk-text-muted); font-size: var(--dk-text-body); }
     .campaign-secondary > summary { padding: var(--dk-space-4) 0; cursor: pointer; font-weight: 600; }
     @media (max-width: 600px) {
       .campaign-overview { padding: var(--dk-space-4); }
@@ -89,7 +89,7 @@
     <section class="section panel" aria-labelledby="draft-readiness">
       <div class="section-header"><div><h2 id="draft-readiness">3. Review before sending</h2><p>Check the audience and message below. Nothing is sent until you confirm.</p></div></div>
       {% if send_issues %}<div class="form-errors"><strong>This draft needs attention:</strong><ul>{% for issue in send_issues %}<li>{{ issue }}</li>{% endfor %}</ul></div><a class="button" href="{% url 'mailing:campaign_edit' campaign.id %}">Complete draft</a>{% else %}<p>Sending to {{ campaign.audience.name }} for {{ campaign.client.name }}. <a href="#recipient-estimate">Recipient review</a> below has who is eligible and why others are skipped.</p>{% endif %}
-      <div class="meta-grid"><div class="meta-item"><span class="meta-label">Subject</span>{{ campaign.subject|default:"Not added yet" }}</div><div class="meta-item"><span class="meta-label">From</span>{{ campaign_sender }}</div><div class="meta-item"><span class="meta-label">When</span>{% if campaign.scheduled_at %}{{ scheduled_label }} — confirm below to schedule.{% else %}Send now after confirmation.{% endif %}</div>{% if campaign.external_key %}<div class="meta-item"><span class="meta-label">External key</span><code>{{ campaign.external_key }}</code></div>{% endif %}{% if campaign_meta.issue_number %}<div class="meta-item"><span class="meta-label">Issue</span>#{{ campaign_meta.issue_number }}</div>{% endif %}{% if campaign_meta.campaign_type %}<div class="meta-item"><span class="meta-label">Type</span>{{ campaign_meta.campaign_type }}</div>{% endif %}{% if campaign_meta.source %}<div class="meta-item"><span class="meta-label">Source</span>{{ campaign_meta.source }}</div>{% endif %}{% if campaign_meta.publication_date %}<div class="meta-item"><span class="meta-label">Publication date</span><span class="data-time">{{ campaign_meta.publication_date }}</span></div>{% endif %}</div>
+      <div class="meta-grid"><div class="meta-item"><span class="meta-label">Subject</span>{{ campaign.subject|default:"Not added yet" }}</div><div class="meta-item"><span class="meta-label">From</span>{{ campaign_sender }}</div><div class="meta-item"><span class="meta-label">When</span>{% if campaign.scheduled_at %}{{ scheduled_label }}. Confirm below to schedule.{% else %}Send now after confirmation.{% endif %}</div>{% if campaign.external_key %}<div class="meta-item"><span class="meta-label">External key</span><code>{{ campaign.external_key }}</code></div>{% endif %}{% if campaign_meta.issue_number %}<div class="meta-item"><span class="meta-label">Issue</span>#{{ campaign_meta.issue_number }}</div>{% endif %}{% if campaign_meta.campaign_type %}<div class="meta-item"><span class="meta-label">Type</span>{{ campaign_meta.campaign_type }}</div>{% endif %}{% if campaign_meta.source %}<div class="meta-item"><span class="meta-label">Source</span>{{ campaign_meta.source }}</div>{% endif %}{% if campaign_meta.publication_date %}<div class="meta-item"><span class="meta-label">Publication date</span><span class="data-time">{{ campaign_meta.publication_date }}</span></div>{% endif %}</div>
     </section>
   {% else %}
     {% if campaign.status == "scheduled" %}
@@ -348,12 +348,12 @@
         {% endfor %}
         <div class="stat">
           <span class="stat-label">Send speed · lifetime average</span>
-          <span class="stat-value">{{ send_progress.per_second|default:"—" }}</span>
+          <span class="stat-value">{{ send_progress.per_second|default:"-" }}</span>
           {% if send_progress.per_minute %}<span class="muted">{{ send_progress.per_minute }}</span>{% endif %}
         </div>
         <div class="stat">
           <span class="stat-label">Duration</span>
-          <span class="stat-value">{{ send_progress.duration_label|default:"—" }}</span>
+          <span class="stat-value">{{ send_progress.duration_label|default:"-" }}</span>
           {% if send_progress.started_at %}
             <span class="muted">Started <span class="data-time">{{ send_progress.started_at|date:"Y-m-d H:i:s" }}</span></span>
           {% endif %}
@@ -381,8 +381,8 @@
       <div class="recipient-review">
         <p class="recipient-review__narrowing">From <span class="data-num">{{ estimate.total_candidates }}</span> {{ campaign.audience.name }} member{{ estimate.total_candidates|pluralize }} with a {{ campaign.client.name }} subscription, tags exclude <span class="data-num">{{ estimate.tag_filtered_count }}</span> and sending policy skips <span class="data-num">{{ estimate.skipped_count }}</span>{% if estimate.skip_reason_counts %} (reasons below){% endif %}.</p>
         <dl class="dk-dl recipient-review__tags">
-          <dt>Include tags</dt><dd>{{ campaign.include_tags|join:", "|default:"—" }}</dd>
-          <dt>Exclude tags</dt><dd>{{ campaign.exclude_tags|join:", "|default:"—" }}</dd>
+          <dt>Include tags</dt><dd>{{ campaign.include_tags|join:", "|default:"-" }}</dd>
+          <dt>Exclude tags</dt><dd>{{ campaign.exclude_tags|join:", "|default:"-" }}</dd>
         </dl>
       </div>
     </section>
@@ -430,7 +430,7 @@
                 <tr>
                   <td class="truncate">{{ row.row.email }}</td>
                   <td><span class="badge {{ row.tone }}">{{ row.row.status_label|default:"Eligible" }}</span></td>
-                  <td>{{ row.row.skip_reason_label|default:"—" }}</td>
+                  <td>{{ row.row.skip_reason_label|default:"-" }}</td>
                 </tr>
               {% endfor %}
             </tbody>
@@ -487,15 +487,15 @@
                 </td>
                 <td data-label="Status"><span class="badge {{ row.badge.tone }}">{{ row.badge.label }}</span></td>
                 <td data-label="Delivery">
-                  <div class="nowrap">Sent: <span class="data-time">{{ row.recipient.sent_at|date:"Y-m-d H:i"|default:"—" }}</span></div>
-                  <div class="nowrap">Delivered: <span class="data-time">{{ row.recipient.delivered_at|date:"Y-m-d H:i"|default:"—" }}</span></div>
+                  <div class="nowrap">Sent: <span class="data-time">{{ row.recipient.sent_at|date:"Y-m-d H:i"|default:"-" }}</span></div>
+                  <div class="nowrap">Delivered: <span class="data-time">{{ row.recipient.delivered_at|date:"Y-m-d H:i"|default:"-" }}</span></div>
                   {% if row.recipient.skip_reason %}
                     <div class="helptext">Skipped: {{ row.recipient.get_skip_reason_display }}</div>
                   {% endif %}
                 </td>
                 <td data-label="Engagement">
-                  <div class="nowrap">Opened: <span class="data-time">{{ row.recipient.first_opened_at|date:"Y-m-d H:i"|default:"—" }}</span></div>
-                  <div class="nowrap">Clicked: <span class="data-time">{{ row.recipient.first_clicked_at|date:"Y-m-d H:i"|default:"—" }}</span></div>
+                  <div class="nowrap">Opened: <span class="data-time">{{ row.recipient.first_opened_at|date:"Y-m-d H:i"|default:"-" }}</span></div>
+                  <div class="nowrap">Clicked: <span class="data-time">{{ row.recipient.first_clicked_at|date:"Y-m-d H:i"|default:"-" }}</span></div>
                   <div class="helptext"><span class="data-num">{{ row.recipient.open_count }}</span> opens / <span class="data-num">{{ row.recipient.click_count }}</span> clicks</div>
                 </td>
                 <td class="provider-cell" data-label="Provider data">
@@ -510,7 +510,7 @@
                       {% endif %}
                     </details>
                   {% else %}
-                    <span class="muted">—</span>
+                    <span class="muted">-</span>
                   {% endif %}
                 </td>
                 <td data-label="Actions">
@@ -527,7 +527,7 @@
                       <button type="submit" class="secondary" onclick="return confirm('Resend to {{ row.recipient.email|escapejs }}? The first copy may already have been delivered, so they could receive two.');">Resend</button>
                     </form>
                   {% else %}
-                    <span class="muted">—</span>
+                    <span class="muted">-</span>
                   {% endif %}
                 </td>
               </tr>

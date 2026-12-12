@@ -8,7 +8,7 @@
 <li><strong>Prepare your client.</strong> <a href="{% url 'mailing:client_list' %}">Open Clients</a>, configure sender addresses, create an active API key, and prepare an active transactional template with sample variables. Use the setup checklist on the client page.</li>
 <li><strong>Check the message without sending.</strong> Use your own client key and template; replace the example recipient and context with values required by that template. The URL below is the configured sandbox base URL.</li>
 </ol>
-<div class="code-block"><div class="code-label">Validate and render — no email is sent</div><pre><code>export DATAMAILER_URL="{{ docs_base_url }}"
+<div class="code-block"><div class="code-label">Validate and render (no email is sent)</div><pre><code>export DATAMAILER_URL="{{ docs_base_url }}"
 export DATAMAILER_API_KEY="YOUR_CLIENT_API_KEY"
 curl -sS "$DATAMAILER_URL/api/transactional/send" \
   -H "Authorization: Bearer $DATAMAILER_API_KEY" \

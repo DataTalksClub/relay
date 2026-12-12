@@ -94,7 +94,7 @@
     <div class="section-header">
       <h2 id="message-content">Rendered Content</h2>
     </div>
-    <div class="template-preview-subject"><span class="meta-label">Subject</span>{{ message.subject|default:"—" }}</div>
+    <div class="template-preview-subject"><span class="meta-label">Subject</span>{{ message.subject|default:"-" }}</div>
     {% if message.text_body %}
       <h3>Text</h3>
       <pre><code>{{ message.text_body }}</code></pre>
@@ -160,9 +160,9 @@
                 <td><code>{{ callback.event_type }}</code></td>
                 <td><span class="badge neutral">{{ callback.get_status_display }}</span></td>
                 <td class="data-num">{{ callback.attempt_count }}/{{ callback.max_attempts }}</td>
-                <td><span class="data-time">{{ callback.next_attempt_at|date:"Y-m-d H:i"|default:"—" }}</span></td>
-                <td><span class="data-time">{{ callback.delivered_at|date:"Y-m-d H:i"|default:"—" }}</span></td>
-                <td class="truncate">{{ callback.last_error|default:"—" }}</td>
+                <td><span class="data-time">{{ callback.next_attempt_at|date:"Y-m-d H:i"|default:"-" }}</span></td>
+                <td><span class="data-time">{{ callback.delivered_at|date:"Y-m-d H:i"|default:"-" }}</span></td>
+                <td class="truncate">{{ callback.last_error|default:"-" }}</td>
               </tr>
             {% endfor %}
           </tbody>
@@ -200,9 +200,9 @@
                 <td><code>{{ callback.event_type }}</code></td>
                 <td><span class="badge neutral">{{ callback.get_status_display }}</span></td>
                 <td class="data-num">{{ callback.attempt_count }}/{{ callback.max_attempts }}</td>
-                <td><span class="data-time">{{ callback.next_attempt_at|date:"Y-m-d H:i"|default:"—" }}</span></td>
-                <td><span class="data-time">{{ callback.delivered_at|date:"Y-m-d H:i"|default:"—" }}</span></td>
-                <td class="truncate">{{ callback.last_error|default:"—" }}</td>
+                <td><span class="data-time">{{ callback.next_attempt_at|date:"Y-m-d H:i"|default:"-" }}</span></td>
+                <td><span class="data-time">{{ callback.delivered_at|date:"Y-m-d H:i"|default:"-" }}</span></td>
+                <td class="truncate">{{ callback.last_error|default:"-" }}</td>
               </tr>
             {% endfor %}
           </tbody>

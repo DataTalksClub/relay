@@ -259,14 +259,14 @@
                   <div class="muted">{{ recipient.campaign.client.name }} / {{ recipient.campaign.audience.name }}</div>
                 </td>
                 <td><span class="badge">{{ recipient.get_status_display }}</span></td>
-                <td><span class="data-time">{{ recipient.sent_at|date:"Y-m-d H:i"|default:"—" }}</span></td>
-                <td><span class="data-time">{{ recipient.delivered_at|date:"Y-m-d H:i"|default:"—" }}</span></td>
-                <td><span class="data-time">{{ recipient.first_opened_at|date:"Y-m-d H:i"|default:"—" }}</span></td>
-                <td><span class="data-time">{{ recipient.first_clicked_at|date:"Y-m-d H:i"|default:"—" }}</span></td>
-                <td>{{ recipient.get_skip_reason_display|default:"—" }}</td>
-                <td class="truncate">{{ recipient.ses_message_id|default:"—" }}</td>
+                <td><span class="data-time">{{ recipient.sent_at|date:"Y-m-d H:i"|default:"-" }}</span></td>
+                <td><span class="data-time">{{ recipient.delivered_at|date:"Y-m-d H:i"|default:"-" }}</span></td>
+                <td><span class="data-time">{{ recipient.first_opened_at|date:"Y-m-d H:i"|default:"-" }}</span></td>
+                <td><span class="data-time">{{ recipient.first_clicked_at|date:"Y-m-d H:i"|default:"-" }}</span></td>
+                <td>{{ recipient.get_skip_reason_display|default:"-" }}</td>
+                <td class="truncate">{{ recipient.ses_message_id|default:"-" }}</td>
                 <td class="nowrap"><span class="data-num">{{ recipient.open_count }}</span> opens / <span class="data-num">{{ recipient.click_count }}</span> clicks</td>
-                <td class="truncate">{{ recipient.last_error|default:"—" }}</td>
+                <td class="truncate">{{ recipient.last_error|default:"-" }}</td>
               </tr>
             {% endfor %}
           </tbody>
@@ -312,14 +312,14 @@
                 <td><span class="badge">{{ message.get_status_display }}</span></td>
                 <td class="truncate">{{ message.subject }}</td>
                 <td><span class="data-time">{{ message.created_at|date:"Y-m-d H:i" }}</span></td>
-                <td><span class="data-time">{{ message.sent_at|date:"Y-m-d H:i"|default:"—" }}</span></td>
-                <td><span class="data-time">{{ message.delivered_at|date:"Y-m-d H:i"|default:"—" }}</span></td>
-                <td><span class="data-time">{{ message.first_opened_at|date:"Y-m-d H:i"|default:"—" }}</span></td>
-                <td><span class="data-time">{{ message.first_clicked_at|date:"Y-m-d H:i"|default:"—" }}</span></td>
+                <td><span class="data-time">{{ message.sent_at|date:"Y-m-d H:i"|default:"-" }}</span></td>
+                <td><span class="data-time">{{ message.delivered_at|date:"Y-m-d H:i"|default:"-" }}</span></td>
+                <td><span class="data-time">{{ message.first_opened_at|date:"Y-m-d H:i"|default:"-" }}</span></td>
+                <td><span class="data-time">{{ message.first_clicked_at|date:"Y-m-d H:i"|default:"-" }}</span></td>
                 <td class="nowrap"><span class="data-num">{{ message.open_count }}</span> opens / <span class="data-num">{{ message.click_count }}</span> clicks</td>
-                <td class="truncate">{{ message.ses_message_id|default:"—" }}</td>
-                <td class="truncate">{{ row.metadata_summary|default:"—" }}</td>
-                <td class="truncate">{{ message.last_error|default:"—" }}</td>
+                <td class="truncate">{{ message.ses_message_id|default:"-" }}</td>
+                <td class="truncate">{{ row.metadata_summary|default:"-" }}</td>
+                <td class="truncate">{{ message.last_error|default:"-" }}</td>
               </tr>
               {% endwith %}
             {% endfor %}
@@ -343,7 +343,7 @@
             <span class="muted"><span class="data-time">{{ row.event.created_at|date:"Y-m-d H:i:s" }}</span></span>
             <div>{{ row.context }}</div>
             {% if row.event.client or row.event.audience %}
-              <div class="muted">{{ row.event.client.name|default:"—" }} / {{ row.event.audience.name|default:"—" }}</div>
+              <div class="muted">{{ row.event.client.name|default:"-" }} / {{ row.event.audience.name|default:"-" }}</div>
             {% endif %}
             {% if row.event.url %}
               <div class="truncate"><a href="{{ row.event.url }}">{{ row.event.url }}</a></div>

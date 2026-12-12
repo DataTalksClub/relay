@@ -25,7 +25,7 @@
           <span class="dk-callout__title">{% if problem_blocks %}{{ problem_blocks }} block{{ problem_blocks|pluralize:" still needs,s still need" }} your attention{% else %}The newsletter has no blocks yet{% endif %}</span>
           <ul>
             {% for item in checklist %}
-              {% if item.block_id %}<li><a href="#block-{{ item.block_id }}" data-nl-open="{{ item.block_id }}">Block {{ item.number }}: {{ item.label }}</a> — {{ item.problems|join:"; " }}</li>
+              {% if item.block_id %}<li><a href="#block-{{ item.block_id }}" data-nl-open="{{ item.block_id }}">Block {{ item.number }}: {{ item.label }}</a> ({{ item.problems|join:"; " }})</li>
               {% else %}<li><a href="#nl-add-block">Add the first block</a></li>{% endif %}
             {% endfor %}
           </ul>
@@ -165,7 +165,7 @@
           </div>
         </div>
         <div class="nl-preview__body">
-          <p class="nl-preview__inbox" data-nl-region="inbox"><strong>Inbox:</strong> {{ issue.subject }}{% if inbox_preview %} — <span class="muted">{{ inbox_preview }}</span>{% else %} — <span class="muted">no preview text yet</span>{% endif %}</p>
+          <p class="nl-preview__inbox" data-nl-region="inbox"><strong>Inbox:</strong> {{ issue.subject }}{% if inbox_preview %} <span class="muted">({{ inbox_preview }})</span>{% else %} <span class="muted">(no preview text yet)</span>{% endif %}</p>
           {% if preview_html %}<iframe class="email-preview-frame nl-preview__frame" id="nl-preview-frame" title="Newsletter preview" sandbox="" referrerpolicy="no-referrer" srcdoc="{{ preview_html|force_escape }}"></iframe>
           <p class="helptext">Yellow boxes mark blocks that still need content; they are not in the real email. <a href="{% url 'mailing:newsletter_preview' issue.id %}" target="_blank" rel="noopener">Open the real email in a new tab</a>.</p>
           {% else %}<p class="muted">The preview appears when the newsletter has blocks.</p>{% endif %}

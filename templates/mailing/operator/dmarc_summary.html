@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}DMARC summary{% if domain_filter %} — {{ domain_filter }}{% endif %} | Relay{% endblock %}
+{% block title %}DMARC summary{% if domain_filter %}: {{ domain_filter }}{% endif %} | Relay{% endblock %}
 {% block content %}
   <div class="page-header">
     <div>
-      <h1>DMARC summary{% if domain_filter %} — {{ domain_filter }}{% endif %}</h1>
+      <h1>DMARC summary{% if domain_filter %}: {{ domain_filter }}{% endif %}</h1>
       <p><span class="data-num">{{ report_count }}</span> reports in the last {{ days }} days. DMARC pass means aligned DKIM or SPF passed.</p>
     </div>
     <div class="actions">
@@ -80,7 +80,7 @@
       <table class="data-table">
         <thead><tr><th>Reporter org</th><th>Failed messages</th><th>Source IPs</th></tr></thead>
         <tbody>
-          {% for row in failing_orgs %}<tr><td>{{ row.report__reporter_org|default:"—" }}</td><td class="data-num">{{ row.messages }}</td><td class="data-num">{{ row.ips }}</td></tr>{% endfor %}
+          {% for row in failing_orgs %}<tr><td>{{ row.report__reporter_org|default:"-" }}</td><td class="data-num">{{ row.messages }}</td><td class="data-num">{{ row.ips }}</td></tr>{% endfor %}
         </tbody>
       </table>
     {% else %}<div class="empty-state"><strong>No failing senders in this period.</strong></div>{% endif %}

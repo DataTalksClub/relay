@@ -47,7 +47,7 @@
         {% for row in page.object_list %}
           <article class="compact-row">
             <div class="compact-row-main">
-              <a href="{% url 'mailing:dmarc_report_detail' row.pk %}"><strong>{{ row.reporter_org|default:"(unknown reporter)" }} — {{ row.report_id|default:row.pk }}</strong></a>
+              <a href="{% url 'mailing:dmarc_report_detail' row.pk %}"><strong>{{ row.reporter_org|default:"(unknown reporter)" }}: {{ row.report_id|default:row.pk }}</strong></a>
               <span class="badge">{{ row.attachment.archive.domain.name }}</span>
             </div>
             <div class="compact-row-meta">

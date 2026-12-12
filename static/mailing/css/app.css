@@ -55,11 +55,11 @@ select:where(:not([class*="dk-"]))[multiple] option {
 select:where(:not([class*="dk-"])) {
   width: 100%;
   height: var(--dk-size-control-md);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 
 /* Operator page titles are dakit's page-header size (shell.md §8): 22px
-   at every width; --dk-text-page is for single-purpose views only. */
+   at every width; --dk-text-xl is for single-purpose views only. */
 h1:where(:not([class*="dk-"])) {
   margin: 0 0 var(--dk-space-2);
   color: var(--dk-text-heading);
@@ -93,7 +93,7 @@ p:where(:not([class*="dk-"])) {
 .table-wrap a {
   color: var(--dk-text-primary);
   text-decoration: none;
-  font-weight: var(--dk-weight-semibold);
+  font-weight: var(--dk-weight-regular);
 }
 
 .table-wrap a:hover {
@@ -106,7 +106,7 @@ p:where(:not([class*="dk-"])) {
 }
 
 .table-wrap a.button {
-  font-weight: var(--dk-weight-medium);
+  font-weight: var(--dk-weight-regular);
 }
 
 /* Element defaults skip every dakit-classed control: this CSS is unlayered,
@@ -125,7 +125,7 @@ a:where(:not([class*="dk-"])):hover {
 
 .compact-row-main a {
   color: var(--dk-text-heading);
-  font-weight: var(--dk-weight-semibold);
+  font-weight: var(--dk-weight-regular);
 }
 
 .compact-row-main a:hover {
@@ -172,7 +172,7 @@ summary:focus-visible,
   gap: var(--dk-space-2);
   margin: 0 0 var(--dk-space-4);
   color: var(--dk-text-muted);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 
 .section,
@@ -332,7 +332,7 @@ summary:focus-visible,
   display: block;
   font-family: var(--dk-font-mono);
   font-size: var(--dk-text-xl);
-  font-weight: var(--dk-weight-medium);
+  font-weight: var(--dk-weight-regular);
   line-height: 1.2;
 }
 
@@ -353,7 +353,7 @@ a.stat-link:focus {
   gap: var(--dk-space-2);
   color: var(--dk-text-muted);
   font-size: var(--dk-text-sm);
-  font-weight: var(--dk-weight-medium);
+  font-weight: var(--dk-weight-regular);
 }
 
 /* Status dots mirror the family count-strip convention: a colored dot before
@@ -412,8 +412,8 @@ a.stat-link:focus {
   color: var(--dk-text-muted);
   background: var(--dk-bg-muted);
   font-family: var(--dk-font-sans);
-  font-size: var(--dk-text-xs);
-  font-weight: var(--dk-weight-medium);
+  font-size: var(--dk-text-sm);
+  font-weight: var(--dk-weight-regular);
   white-space: nowrap;
 }
 
@@ -607,7 +607,7 @@ a.stat-link:focus {
 .panel-header button {
   min-height: 32px;
   padding: 4px 12px;
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 
 .panel-footer {
@@ -707,7 +707,7 @@ a.stat-link:focus {
   color: var(--dk-text-primary);
   cursor: pointer;
   font-size: var(--dk-text-sm);
-  font-weight: var(--dk-weight-semibold);
+  font-weight: var(--dk-weight-regular);
 }
 
 .panel-diagnostics > summary:hover {
@@ -730,7 +730,7 @@ a.stat-link:focus {
 .quick-links {
   margin: var(--dk-space-6) 0;
   color: var(--dk-text-muted);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 
 .quick-links a {
@@ -805,7 +805,7 @@ a.compact-row:hover {
 
 .compact-row-meta {
   color: var(--dk-text-muted);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 
 .compact-row-main strong,
@@ -834,7 +834,7 @@ a.compact-row:hover {
   gap: var(--dk-space-2);
   color: var(--dk-text-link);
   cursor: pointer;
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
   font-weight: 600;
   list-style: none;
 }
@@ -875,7 +875,7 @@ a.compact-row:hover {
   align-items: center;
   gap: var(--dk-space-2);
   color: var(--dk-text-primary);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
   font-weight: 400;
 }
 
@@ -1048,7 +1048,7 @@ a.compact-row:hover {
   display: grid;
   gap: var(--dk-space-1);
   color: var(--dk-text-muted);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 
 .actions,
@@ -1225,7 +1225,7 @@ a.compact-row:hover {
 .errorlist {
   margin: var(--dk-space-2) 0 0;
   color: var(--dk-danger-text);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 
 .errorlist {
@@ -1236,7 +1236,7 @@ label:where(:not([class*="dk-"])) {
   display: block;
   margin-bottom: var(--dk-space-1);
   color: var(--dk-text-primary);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
   font-weight: 600;
 }
 
@@ -1311,7 +1311,7 @@ button:where(:not([class*="dk-"])),
   color: var(--dk-text-primary);
   background: var(--dk-bg-surface);
   font-size: var(--dk-text-body);
-  font-weight: var(--dk-weight-medium);
+  font-weight: var(--dk-weight-regular);
   cursor: pointer;
   text-decoration: none;
 }
@@ -1407,15 +1407,15 @@ th {
   vertical-align: top;
   color: var(--dk-text-muted);
   background: transparent;
-  font-size: var(--dk-text-xs);
-  font-weight: var(--dk-weight-semibold);
+  font-size: var(--dk-text-sm);
+  font-weight: var(--dk-weight-regular);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   white-space: nowrap;
 }
 
 td {
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 
 td strong {
@@ -1616,7 +1616,7 @@ tr:last-child td {
   gap: var(--dk-space-2);
   margin: var(--dk-space-4) 0;
   color: var(--dk-text-muted);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 
 /* Activity renders as one bordered list with hairline-divided rows; the
@@ -1706,7 +1706,7 @@ pre {
 
 .api-docs-nav a {
   color: var(--dk-text-muted);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
   font-weight: 400;
   text-decoration: none;
 }
@@ -1813,8 +1813,8 @@ pre {
   border: 0;
   border-radius: 0;
   color: var(--dk-text-muted);
-  font-size: var(--dk-text-xs);
-  font-weight: var(--dk-weight-semibold);
+  font-size: var(--dk-text-sm);
+  font-weight: var(--dk-weight-regular);
   letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--dk-text-muted);
@@ -2018,9 +2018,9 @@ pre {
     font-family: var(--dk-font-mono);
   }
 
-  /* The first column is the record title: ink, semibold, no label. */
+  /* The first column is the record title: ink, no label. */
   .stack-table td:first-child {
-    font-weight: var(--dk-weight-semibold);
+    font-weight: var(--dk-weight-regular);
   }
 
   .stack-table td:first-child::before {
@@ -2031,8 +2031,8 @@ pre {
     display: block;
     margin-bottom: 0;
     color: var(--dk-text-muted);
-    font-size: var(--dk-text-xs);
-    font-weight: var(--dk-weight-medium);
+    font-size: var(--dk-text-sm);
+    font-weight: var(--dk-weight-regular);
     content: attr(data-label);
   }
 
@@ -2418,13 +2418,13 @@ pre {
 .inbox-message__route {
   margin: 0;
   color: var(--dk-text-muted);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
   overflow-wrap: anywhere;
 }
 
 .inbox-message__route strong {
   color: var(--dk-text-primary);
-  font-weight: var(--dk-weight-semibold);
+  font-weight: var(--dk-weight-bold);
 }
 
 .inbox-section {
@@ -2462,8 +2462,8 @@ pre {
   min-height: var(--dk-size-control-md);
   padding-block: var(--dk-space-2);
   color: var(--dk-text-heading);
-  font-size: var(--dk-text-md);
-  font-weight: var(--dk-weight-semibold);
+  font-size: var(--dk-text-body);
+  font-weight: var(--dk-weight-bold);
   list-style: none;
   cursor: pointer;
 }
@@ -2728,7 +2728,7 @@ pre {
 
 .nl-checklist a {
   color: inherit;
-  font-weight: var(--dk-weight-semibold);
+  font-weight: var(--dk-weight-bold);
   text-decoration: underline;
 }
 
@@ -2780,7 +2780,7 @@ pre {
 
 .nl-preview__inbox {
   margin: 0 0 var(--dk-space-2);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
   overflow-wrap: anywhere;
 }
 
@@ -2858,7 +2858,7 @@ pre {
   border: 1px solid var(--dk-border-default);
   border-radius: var(--dk-radius-sm);
   color: var(--dk-text-muted);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 
 .nl-block__title {
@@ -2897,7 +2897,7 @@ pre {
   background: var(--dk-bg-surface);
   color: var(--dk-text-primary);
   font-size: var(--dk-text-sm);
-  font-weight: var(--dk-weight-medium);
+  font-weight: var(--dk-weight-regular);
   white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
@@ -2953,7 +2953,7 @@ button.nl-icon-button {
   margin: var(--dk-space-2) 0 0;
   padding-left: var(--dk-space-5);
   color: var(--dk-warning-text);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 
 .nl-sponsor-switch {
@@ -2966,7 +2966,7 @@ button.nl-icon-button {
   border-radius: var(--dk-radius-sm);
   background: var(--dk-info-bg);
   color: var(--dk-info-text);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 
 .nl-block__edit {
@@ -3028,7 +3028,7 @@ button.nl-icon-button {
 
 .nl-code {
   font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
 }
 
 .nl-thumb {
@@ -3150,7 +3150,7 @@ button.nl-icon-button {
 
 .nl-presets legend {
   margin-bottom: var(--dk-space-1);
-  font-size: var(--dk-text-md);
+  font-size: var(--dk-text-body);
   font-weight: 600;
 }
 

@@ -17,7 +17,7 @@ Hi{% if name %} {{ name }}{% endif %},
 
 Thank you for attending {{ event_title }}!
 
-[Here's the guide: From Idea to Production — the 28-prompts working kit (PDF)]({{ download_url }}).
+[Here's the guide: From Idea to Production, the 28-prompts working kit (PDF)]({{ download_url }}).
 
 Within a few days I'll send you all the materials I used today.
 

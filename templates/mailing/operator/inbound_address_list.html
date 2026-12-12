@@ -36,7 +36,7 @@
             {% for row in addresses %}
               <tr>
                 <td class="nowrap">{{ row.address }}</td>
-                <td class="truncate">{{ row.note|default:"—" }}</td>
+                <td class="truncate">{{ row.note|default:"-" }}</td>
                 <td>
                   {% if row.message_count %}
                     <a href="{% url 'mailing:inbound_list' %}?address={{ row.address|urlencode }}&amp;state=all"><span class="data-num">{{ row.message_count }}</span></a>
@@ -107,7 +107,7 @@
               <tr>
                 <td>{{ rule.get_scope_display }}</td>
                 <td class="nowrap">{{ rule.value }}</td>
-                <td class="truncate">{{ rule.reason|default:"—" }}</td>
+                <td class="truncate">{{ rule.reason|default:"-" }}</td>
                 <td class="data-num nowrap">{{ rule.blocked_message_count }}</td>
                 <td>
                   <form method="post" action="{% url 'mailing:blocked_sender_delete' rule.id %}">

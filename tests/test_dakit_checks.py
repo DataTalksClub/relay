@@ -37,6 +37,11 @@ def test_no_accent_borders():
     assert code == 0, output
 
 
+def test_no_ui_slop():
+    code, output = run(KIT / "check-slop.mjs", ROOT / "templates", ROOT / "static/mailing")
+    assert code == 0, output
+
+
 def test_colours_come_from_dakit_roles():
     code, output = run(KIT / "check-colors.mjs", *app_style_paths())
     assert code == 0, output
