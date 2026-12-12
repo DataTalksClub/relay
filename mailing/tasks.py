@@ -24,7 +24,12 @@ from mailing.queue_contracts import (
     validate_email_event_message,
     validate_transactional_email_message,
 )
-from mailing.services.campaign_sender import CampaignSendInterrupted, RetryableCampaignSendError, send_campaign_batch
+from mailing.services.campaign_sender import (
+    CampaignSenderError,
+    CampaignSendInterrupted,
+    RetryableCampaignSendError,
+    send_campaign_batch,
+)
 from mailing.services.inbound_email import process_inbound_s3_notification
 from mailing.services.transactional_sender import send_transactional_email_from_queue
 
@@ -111,14 +116,44 @@ def send_campaign_email_batch(payload, *, attempt=1):
         return _requeue_throttled_campaign_batch(payload, max(1, attempt - 1), exc, delay_override=5)
     except RetryableCampaignSendError as exc:
         return _requeue_throttled_campaign_batch(payload, attempt, exc)
+    except Exception as exc:
+        # Any other failure (an unexpected SES error, a non-transient DB
+        # error): the batch's unclaimed recipients stay PENDING with no task
+        # covering them, and the campaign sits in 'sending' forever (campaign
+        # 318 left 214 recipients unclaimed ~18h this way). Requeue the
+        # remainder with the same bounded backoff instead of stranding them;
+        # exhaustion still fails loudly. Only already-PENDING rows are
+        # requeued: SENDING rows go UNKNOWN at lease expiry and are never
+        # auto-resent. Deterministic payload errors fail fast (a retry could
+        # never succeed), and transient DB errors fail into the durable
+        # db-recovery path (unbounded, receipt-guarded) -- a bounded requeue
+        # here would strand the batch in a long outage.
+        if _is_deterministic_campaign_batch_error(exc):
+            raise
+        if isinstance(exc, (DatabaseError, InterfaceError)) and is_transient_db_error(exc):
+            raise
+        return _requeue_throttled_campaign_batch(payload, attempt, exc, error_kind="error")
     return _summarise(
         result,
-        lambda r: {"sent": r.sent_count, "skipped": r.skipped_count, "failed": r.failed_count}
-        | ({"unknown": r.unknown_count} if getattr(r, "unknown_count", 0) else {}),
+        lambda r: (
+            {"sent": r.sent_count, "skipped": r.skipped_count, "failed": r.failed_count}
+            | ({"unknown": r.unknown_count} if getattr(r, "unknown_count", 0) else {})
+        ),
     )
 
 
-def _requeue_throttled_campaign_batch(payload, attempt, exc, *, delay_override=None):
+def _is_deterministic_campaign_batch_error(exc):
+    """True when retrying the batch cannot succeed: the payload itself is invalid.
+
+    ``send_campaign_batch`` raises ``CampaignSenderError`` before claiming
+    anything when the payload's recipient ids do not belong to the campaign
+    (campaign_sender validation). Requeueing would replay the identical
+    failure until the attempt budget is spent, so fail loudly right away.
+    """
+    return isinstance(exc, CampaignSenderError) and "invalid campaign recipient ids" in str(exc)
+
+
+def _requeue_throttled_campaign_batch(payload, attempt, exc, *, delay_override=None, error_kind="throttled"):
     """Requeue the remaining PENDING recipients instead of failing the batch.
 
     SES throttling means the failed recipient (and everything after it) was
@@ -127,20 +162,33 @@ def _requeue_throttled_campaign_batch(payload, attempt, exc, *, delay_override=N
     backoff and bounded attempts; exhaustion re-raises so the batch is FAILED
     loudly instead of retrying forever. A halted (paused/stopped) campaign is
     never requeued: resume re-enqueues what is still pending.
+
+    ``error_kind="error"`` reuses the same bounded requeue for unexpected
+    batch failures (DB errors, unexpected SES errors): without it the batch's
+    unclaimed PENDING recipients are orphaned and the campaign never finishes.
     """
     from mailing.models import Campaign, CampaignRecipient, CampaignRecipientStatus  # noqa: PLC0415
     from mailing.services.campaign_sender import _campaign_send_halted  # noqa: PLC0415
 
     campaign_id = payload.get("campaign_id")
     batch_recipient_ids = list(payload.get("campaign_recipient_ids") or [])
+    # Log namespace: the throttle path keeps its historical names; generic
+    # batch failures log under campaign_send_error_* so the two stay separable.
+    prefix = "campaign_send_throttled" if error_kind == "throttled" else f"campaign_send_{error_kind}"
+    exhausted_event = (
+        "campaign_send_throttle_exhausted" if error_kind == "throttled" else f"campaign_send_{error_kind}_exhausted"
+    )
     max_attempts = max(1, int(getattr(settings, "RELAY_CAMPAIGN_THROTTLE_MAX_ATTEMPTS", 8) or 8))
     base_seconds = max(1, int(getattr(settings, "RELAY_CAMPAIGN_THROTTLE_BASE_SECONDS", 30) or 30))
     max_seconds = max(1, int(getattr(settings, "RELAY_CAMPAIGN_THROTTLE_MAX_SECONDS", 900) or 900))
 
     if campaign_id and _campaign_send_halted(campaign_id):
         logger.error(
-            "campaign_send_throttled_but_halted campaign_id=%s batch_id=%s attempt=%d error=%s",
-            campaign_id, payload.get("batch_id"), attempt, str(exc)[:200],
+            f"{prefix}_but_halted campaign_id=%s batch_id=%s attempt=%d error=%s",
+            campaign_id,
+            payload.get("batch_id"),
+            attempt,
+            str(exc)[:200],
         )
         return {"deferred": False, "halted": True, "attempt": attempt}
 
@@ -157,30 +205,43 @@ def _requeue_throttled_campaign_batch(payload, attempt, exc, *, delay_override=N
         )
     if campaign_id and not Campaign.objects.filter(pk=campaign_id).exists():
         logger.error(
-            "campaign_send_throttle_exhausted campaign_id=%s batch_id=%s attempt=%d remaining=%d error=%s",
-            campaign_id, payload.get("batch_id"), attempt, len(remaining_ids), str(exc)[:200],
+            f"{exhausted_event} campaign_id=%s batch_id=%s attempt=%d remaining=%d error=%s",
+            campaign_id,
+            payload.get("batch_id"),
+            attempt,
+            len(remaining_ids),
+            str(exc)[:200],
         )
         raise exc
     if not remaining_ids:
         logger.error(
-            "campaign_send_throttled_no_pending campaign_id=%s batch_id=%s attempt=%d error=%s",
-            campaign_id, payload.get("batch_id"), attempt, str(exc)[:200],
+            f"{prefix}_no_pending campaign_id=%s batch_id=%s attempt=%d error=%s",
+            campaign_id,
+            payload.get("batch_id"),
+            attempt,
+            str(exc)[:200],
         )
         return {"deferred": False, "remaining": 0, "attempt": attempt}
     if attempt >= max_attempts:
         logger.error(
-            "campaign_send_throttle_exhausted campaign_id=%s batch_id=%s attempt=%d/%d remaining=%d error=%s",
-            campaign_id, payload.get("batch_id"), attempt, max_attempts, len(remaining_ids), str(exc)[:200],
+            f"{exhausted_event} campaign_id=%s batch_id=%s attempt=%d/%d remaining=%d error=%s",
+            campaign_id,
+            payload.get("batch_id"),
+            attempt,
+            max_attempts,
+            len(remaining_ids),
+            str(exc)[:200],
         )
         raise exc
 
     delay = delay_override or min(base_seconds * 2 ** (attempt - 1), max_seconds)
     next_attempt = attempt + 1
+    retry_tag = "throttle-retry" if error_kind == "throttled" else f"{error_kind}-retry"
     retry_payload = {
         **payload,
-        "batch_id": f"{payload.get('batch_id')}-throttle-retry-{next_attempt}",
+        "batch_id": f"{payload.get('batch_id')}-{retry_tag}-{next_attempt}",
         "campaign_recipient_ids": remaining_ids,
-        "idempotency_key": f"{payload.get('batch_id')}-throttle-retry-{next_attempt}",
+        "idempotency_key": f"{payload.get('batch_id')}-{retry_tag}-{next_attempt}",
     }
     validate_campaign_email_message(retry_payload)
     result = send_campaign_email_batch.using(
@@ -188,8 +249,14 @@ def _requeue_throttled_campaign_batch(payload, attempt, exc, *, delay_override=N
     ).enqueue(retry_payload, attempt=next_attempt)
     taskdeck.stamp(result, entity=("campaign", campaign_id) if campaign_id else None)
     logger.error(
-        "campaign_send_throttled_requeued campaign_id=%s batch_id=%s attempt=%d/%d remaining=%d retry_in_s=%d error=%s",
-        campaign_id, payload.get("batch_id"), next_attempt, max_attempts, len(remaining_ids), delay, str(exc)[:200],
+        f"{prefix}_requeued campaign_id=%s batch_id=%s attempt=%d/%d remaining=%d retry_in_s=%d error=%s",
+        campaign_id,
+        payload.get("batch_id"),
+        next_attempt,
+        max_attempts,
+        len(remaining_ids),
+        delay,
+        str(exc)[:200],
     )
     return {"deferred": True, "next_attempt": next_attempt, "retry_in_seconds": delay, "remaining": len(remaining_ids)}
 
