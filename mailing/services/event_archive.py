@@ -506,6 +506,82 @@ def encode_mailchimp_open(row, campaign_info, contact_id):
     }
 
 
+def bulk_add_monthly_opens(monthly):
+    """Add per-(contact, audience, client, month) open counts in bulk.
+
+    Same additive convention as the daily rollup; the Mailchimp-opens
+    backfill and the rollup fold disjoint sources, each exactly once.
+    """
+    from django.db import connection  # noqa: PLC0415 - heavy import only on demand
+
+    items = [(*scope, year_month, opens)
+             for (scope, year_month), opens in monthly.items() if opens]
+    if not items:
+        return
+    existing = {}
+    with connection.cursor() as cursor:
+        for index in range(0, len(items), 500):
+            chunk = items[index:index + 500]
+            params = []
+            for contact_id, audience_id, client_id, year_month, _ in chunk:
+                params += [contact_id, audience_id, client_id, year_month]
+            placeholders = ",".join(["(%s,%s,%s,%s)"] * len(chunk))
+            cursor.execute(
+                "SELECT id, contact_id, audience_id, client_id, year_month, opens"
+                " FROM contact_monthly_engagement"
+                f" WHERE (contact_id, audience_id, client_id, year_month) IN ({placeholders})",
+                params)
+            for row in cursor.fetchall():
+                existing[(row[1], row[2], row[3], row[4])] = (row[0], row[5])
+    to_update, to_create = [], []
+    for contact_id, audience_id, client_id, year_month, opens in items:
+        key = (contact_id, audience_id, client_id, year_month)
+        if key in existing:
+            row_id, current = existing[key]
+            to_update.append(ContactMonthlyEngagement(
+                id=row_id, contact_id=contact_id, audience_id=audience_id,
+                client_id=client_id, year_month=year_month, opens=current + opens))
+        else:
+            to_create.append(ContactMonthlyEngagement(
+                contact_id=contact_id, audience_id=audience_id, client_id=client_id,
+                year_month=year_month, opens=opens, clicks=0))
+    if to_update:
+        ContactMonthlyEngagement.objects.bulk_update(to_update, ["opens"])
+    if to_create:
+        ContactMonthlyEngagement.objects.bulk_create(to_create)
+
+
+def bulk_merge_open_extremes(extremes):
+    """Merge per-contact first/last open instants in bulk (min/max wins)."""
+    contact_ids = list(extremes)
+    if not contact_ids:
+        return
+    existing = ContactEngagementSummary.objects.filter(
+        contact_id__in=contact_ids).in_bulk(field_name="contact_id")
+    to_update, to_create = [], []
+    for contact_id, slot in extremes.items():
+        summary = existing.get(contact_id)
+        if summary is None:
+            to_create.append(ContactEngagementSummary(
+                contact_id=contact_id, first_open_at=slot["first_open_at"],
+                last_open_at=slot["last_open_at"]))
+            continue
+        changed = False
+        if summary.first_open_at is None or slot["first_open_at"] < summary.first_open_at:
+            summary.first_open_at = slot["first_open_at"]
+            changed = True
+        if summary.last_open_at is None or slot["last_open_at"] > summary.last_open_at:
+            summary.last_open_at = slot["last_open_at"]
+            changed = True
+        if changed:
+            to_update.append(summary)
+    if to_create:
+        ContactEngagementSummary.objects.bulk_create(to_create)
+    if to_update:
+        ContactEngagementSummary.objects.bulk_update(
+            to_update, ["first_open_at", "last_open_at", "updated_at"])
+
+
 def mailchimp_campaign_map():
     """Map (mailchimp campaign_id, list_id) -> (relay id, client id, audience id)."""
     from mailing.models import Campaign  # noqa: PLC0415 - avoid import cycle at load
@@ -577,24 +653,8 @@ def backfill_mailchimp_opens(*, opens_path, dry_run=False, client=None, run_id=N
             counts["uploaded"] += sum(entry["rows"] for entry in uploaded)
             counts["bytes"] += batch_bytes
             counts["files"] += len(uploaded)
-            for (contact_scope, year_month), opens in monthly.items():
-                (contact_id, audience_id, client_id) = contact_scope
-                stat, _ = ContactMonthlyEngagement.objects.get_or_create(
-                    contact_id=contact_id, audience_id=audience_id, client_id=client_id,
-                    year_month=year_month, defaults={"opens": 0, "clicks": 0})
-                stat.opens += opens
-                stat.save(update_fields=["opens"])
-            for contact_id, slot in extremes.items():
-                summary, _ = ContactEngagementSummary.objects.get_or_create(contact_id=contact_id)
-                changed = False
-                if summary.first_open_at is None or slot["first_open_at"] < summary.first_open_at:
-                    summary.first_open_at = slot["first_open_at"]
-                    changed = True
-                if summary.last_open_at is None or slot["last_open_at"] > summary.last_open_at:
-                    summary.last_open_at = slot["last_open_at"]
-                    changed = True
-                if changed:
-                    summary.save(update_fields=["first_open_at", "last_open_at", "updated_at"])
+            bulk_add_monthly_opens(monthly)
+            bulk_merge_open_extremes(extremes)
         else:
             counts["uploaded"] += sum(len(rows) for rows in groups.values())
 
