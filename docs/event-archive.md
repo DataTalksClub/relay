@@ -157,3 +157,12 @@ python manage.py rehydrate_email_events --since 2026-09-01 --until 2026-09-30 --
 New S3 permission needed only if the bucket/prefix changes: `s3:PutObject` +
 `s3:GetObject` on the archive prefix for the scheduler identity (or set
 `RELAY_EVENT_ARCHIVE_ROLE_ARN` to a DMARC-style scoped role).
+
+## Sandbox analytics export (design, not implemented)
+
+The Sandbox analytics copy (t4369u) is designed separately in
+[`sandbox-parquet-analytics-design.md`](sandbox-parquet-analytics-design.md):
+same Parquet schema, same Hive partitioning shape, same manifest plus
+sha256 protocol, new bucket in the Sandbox account, export never deletes.
+The production archive above stays the archive of record. No Sandbox
+bucket, code, or IAM change ships until Alexey confirms Sandbox access.
