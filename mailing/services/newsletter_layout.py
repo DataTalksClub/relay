@@ -13,8 +13,8 @@ issue-specific parts cut out and replaced by markers:
 - ``<!--RELAY:FORWARD_URL-->``: "Forward to a friend" in the footer.
 
 Head/CSS, logo, footer (community text, links, social icons, address) are kept
-as #301/#302 had them. Subscribe and Past issues go to the Mailchimp signup form
-and campaign archive, like #301. "You can update your preferences or
+as #301/#302 had them. Subscribe goes to the datatalks.club newsletter page and Past issues to the public
+archive (https://datatalksclub.github.io/newsletter/). "You can update your preferences or
 unsubscribe" keeps Mailchimp's ``list-manage.com/profile|unsubscribe ... e=[UNIQID]``
 links: a real campaign send rewrites them to the recipient's Relay unsubscribe
 page (``campaign_rendering``), the way the 8 November copy of #302 went out. Blocks are emitted with the same Mailchimp building pieces #302

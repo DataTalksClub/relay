@@ -55,8 +55,8 @@ def _section_backgrounds(html):
     return re.findall(r'<td style="background-color:(#[0-9A-Fa-f]{6})" valign="top" class="mceWrapperInner"', html)
 
 
-SUBSCRIBE = "https://club.us19.list-manage.com/subscribe?u=0d7822ab98152f5afc118c176&id=97178021aa"
-PAST_ISSUES = "https://us19.campaign-archive.com/home/?u=0d7822ab98152f5afc118c176&id=97178021aa"
+SUBSCRIBE = "https://datatalks.club/newsletter"
+PAST_ISSUES = "https://datatalksclub.github.io/newsletter/"
 VIEW_LINE = "View this email in your browser"
 UNSUB_LINE = "You can update your preferences or unsubscribe"
 

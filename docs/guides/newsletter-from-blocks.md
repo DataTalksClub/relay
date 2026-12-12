@@ -218,8 +218,8 @@ Like #301 and earlier issues, the top right has **View this email in your
 browser**. It opens the issue on a public Relay page (a signed link, so issues
 cannot be guessed). The footer line reads **Forward to a friend · Subscribe ·
 Past issues · Sponsor this newsletter**. Forward to a friend opens a new email
-with the browser link. Subscribe and Past issues go to the Mailchimp signup
-form and campaign archive, as before. The last line is **You can update your
+with the browser link. Subscribe goes to https://datatalks.club/newsletter and Past issues to https://datatalksclub.github.io/newsletter/ (formerly the Mailchimp signup
+form and campaign archive). The last line is **You can update your
 preferences or unsubscribe**. On a real send both links open the reader's own
 Relay unsubscribe page.
 
