@@ -431,9 +431,15 @@ unknown-outcome handling and fail-closed shared SES limiter remain in force.
 
 For a live capacity proof, run `scripts/campaign_dev_load.py` through Django's
 shell with a fresh `RELAY_LOAD_RUN` label and `RELAY_LOAD_COUNT` (100–20000).
-This creates a separate client/audience/campaign and only queues generated
-`dev+relay131k-…@dtcdev.click` destinations, rechecked from persisted recipients.
-It refuses a busy campaign queue and never accepts existing campaign/list IDs.
-It reports wall and steady-state rates plus 100 ms sampled PostgreSQL connection
-peaks. It sends real SES messages: run only under explicit dev-load authorization.
-Do not use any real list or change AISHL campaigns 253/254 for this proof.
+The default (`RELAY_LOAD_MODE=simulator`) creates a separate client/audience/campaign
+and only queues generated `success+<run>-...@simulator.amazonses.com` destinations,
+rechecked from persisted recipients. It refuses a busy campaign queue and never
+accepts existing campaign/list IDs. It reports wall and steady-state rates plus
+100 ms sampled PostgreSQL connection peaks. Simulator sends exercise the real SES
+sender at the account's max rate without consuming quota or reaching Dapier.
+The legacy `RELAY_LOAD_MODE=dev` path (`dev+relay131k-…@dtcdev.click`) additionally
+requires `RELAY_LOAD_ALLOW_NON_SIMULATOR=1`; Dapier processes that domain, so it
+is for separately approved runs only. Never change AISHL campaigns 253/254 for this proof.
+For a lightweight sender check without DB rows, use
+`uv run python scripts/ses_send_speed.py --count 50 --sender <verified-sender>`
+(simulator-only by default; `--allow-non-simulator` is the explicit override).

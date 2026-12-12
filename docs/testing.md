@@ -89,3 +89,21 @@ Why the simulator:
 Do not use real subscriber lists, dev@, alexey@ or any watched mailbox as
 speed-test recipients. A speed test that needs real-inbox delivery is a
 separate, explicitly approved run.
+
+Default speed-test entry points (simulator-only unless overridden):
+
+```bash
+# Lightweight direct-SES probe (default: 20 simulator sends, JSON rate report)
+uv run python scripts/ses_send_speed.py --count 50 --sender relay-dev@datatalks.club
+
+# Full campaign-lane capacity proof (default: simulator recipients)
+RELAY_LOAD_RUN=20261212-a RELAY_LOAD_COUNT=6000 \
+  uv run python manage.py shell < scripts/campaign_dev_load.py
+```
+
+Guard (`t4173u`): both entry points refuse any non-`@simulator.amazonses.com`
+recipient without an explicit override (`--allow-non-simulator` for the
+probe; `RELAY_LOAD_MODE=dev` + `RELAY_LOAD_ALLOW_NON_SIMULATOR=1` for the
+campaign proof, legacy `dev+...@dtcdev.click` path only). The override is
+for separately approved runs; Dapier processes mail for `dtcdev.click`, so
+bulk sends there are never routine.
