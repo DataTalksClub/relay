@@ -2564,6 +2564,40 @@ pre {
   }
 }
 
+/* Dashboard attention columns: deliverability incidents and SES complaints
+   are one row of two panels on wide canvases, so the page reads as one
+   screen instead of four stacked bands. DOM order (campaigns, attention,
+   complaints, processing) is unchanged for screen readers and the
+   mobile-first single column stays the default at 360px and 768px. */
+.dashboard-cols {
+  display: grid;
+  gap: 0;
+}
+
+@media (min-width: 1280px) {
+  .dashboard-cols {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--dk-space-6);
+    align-items: start;
+  }
+
+  .dashboard-cols .section {
+    margin-top: 0;
+    margin-bottom: 0;
+  }
+}
+
+/* Slim diagnostics table: three columns (worker, status, waiting) fit the
+   panel without sideways scrolling; the service unit, command and runtime
+   stay as quiet helptext under the worker name, one disclosure down. */
+.worker-table table {
+  min-width: 560px;
+}
+
+.worker-table code {
+  overflow-wrap: anywhere;
+}
+
 /* ------------------------------------------------------------------ newsletters
    Campaign kind chooser, the new-newsletter form and the block editor
    (newsletter_detail.html): blocks on the left as divided rows of one panel,

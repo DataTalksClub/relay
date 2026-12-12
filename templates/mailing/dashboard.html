@@ -134,9 +134,10 @@
     {% endif %}
   </section>
 
+    <div class="dashboard-cols">
     <section class="section panel" id="deliverability" aria-labelledby="deliverability-attention">
       {% url 'mailing:contact_search' as contact_search_url %}
-      {% include "_collection_header.html" with title="Deliverability Attention" title_id="deliverability-attention" extra_class="panel-header" trail_url=contact_search_url trail_label="Review contacts" description="Recent failures, bounces, and complaints in this client. Open a contact to investigate." only %}
+      {% include "_collection_header.html" with title="Deliverability Attention" title_id="deliverability-attention" extra_class="panel-header" trail_url=contact_search_url trail_label="Review contacts" description="Bounces, failures and complaints for this client." only %}
       {% if dashboard.attention_items %}
         <div class="compact-list">
           {% for item in dashboard.attention_items %}
@@ -163,7 +164,7 @@
     </section>
 
     <section class="section panel" id="complaints" aria-labelledby="ses-complaints">
-      {% include "_collection_header.html" with title="SES complaints" title_id="ses-complaints" extra_class="panel-header" description="Share of a campaign's recipients who marked it as spam, as reported by mailbox providers through SES. Relay alerts above 0.1% per campaign over the last 30 days." only %}
+      {% include "_collection_header.html" with title="SES complaints" title_id="ses-complaints" extra_class="panel-header" description="Spam reports per campaign over the last 30 days. Relay alerts above 0.1%." only %}
       {% if dashboard.complaints_over_threshold %}
         <p><span class="badge danger">{{ dashboard.complaints_over_threshold|length }} campaign{{ dashboard.complaints_over_threshold|length|pluralize }} above the 0.1% alert threshold</span></p>
         <div class="compact-list">
@@ -205,50 +206,47 @@
         <div class="empty-state"><strong>No complaints recorded</strong></div>
       {% endif %}
     </section>
+    </div>
 
   <section class="section panel" aria-labelledby="background-processing">
     <div class="panel-header">
       <h2 id="background-processing">Background processing</h2>
       <div class="badge-row">
         <span class="badge {{ dashboard.worker_health_tone }}">{{ dashboard.worker_health_label }}</span>
-        <span class="muted"><span class="data-num">{{ dashboard.worker_waiting_count }}</span> item{{ dashboard.worker_waiting_count|pluralize }} waiting across background work.</span>
+        <span class="muted"><span class="data-num">{{ dashboard.worker_waiting_count }}</span> item{{ dashboard.worker_waiting_count|pluralize }} waiting.</span>
       </div>
     </div>
-    <p class="muted">Service-wide processing status. Waiting counts alone do not indicate a failure.</p>
+    <p class="muted">Service-wide status. Waiting counts alone do not indicate a failure.</p>
     <p><a href="{% url 'mailing:transactional_queue' %}">Review this client's waiting emails (<span class="data-num">{{ dashboard.transactional_backlog_count }}</span>)</a> · <a href="/jobs/dead-letters/">Review failed service jobs</a></p>
     <details class="secondary-section panel-diagnostics">
       <summary>Processing diagnostics</summary>
-      <div class="table-wrap">
+      <div class="table-wrap stack-table worker-table">
         <table>
           <thead>
             <tr>
               <th>Worker</th>
               <th>Status</th>
               <th>Waiting</th>
-              <th>Service</th>
-              <th>Runtime</th>
             </tr>
           </thead>
           <tbody>
             {% for worker in dashboard.worker_statuses %}
               <tr>
-                <td><strong>{{ worker.label }}</strong></td>
-                <td>
-                  <span class="badge {{ worker.badge_tone }}">{{ worker.badge_label }}</span>
-                  <div class="helptext">{{ worker.detail }}</div>
-                </td>
-                <td>
-                  {% if worker.backlog_count is None %}<span class="muted">-</span>{% else %}<span class="dk-mono">{{ worker.backlog_count }}</span>{% endif %}
-                  <div class="helptext">{{ worker.backlog_label }}</div>
-                </td>
-                <td>
+                <td data-label="Worker">
+                  <strong>{{ worker.label }}</strong>
                   <div class="helptext">{{ worker.service_name }}</div>
-                  <code>{{ worker.command }}</code>
-                </td>
-                <td>
+                  <div class="helptext"><code>{{ worker.command }}</code></div>
                   {% if worker.pid and worker.pid != "0" %}<div class="helptext">pid {{ worker.pid }}</div>{% endif %}
                   {% if worker.started_at %}<div class="helptext">started {{ worker.started_at }}</div>{% endif %}
                   {% if not worker.pid or worker.pid == "0" %}<span class="muted">No running process reported</span>{% endif %}
+                </td>
+                <td data-label="Status">
+                  <span class="badge {{ worker.badge_tone }}">{{ worker.badge_label }}</span>
+                  <div class="helptext">{{ worker.detail }}</div>
+                </td>
+                <td data-label="Waiting">
+                  {% if worker.backlog_count is None %}<span class="muted">-</span>{% else %}<span class="dk-mono">{{ worker.backlog_count }}</span>{% endif %}
+                  <div class="helptext">{{ worker.backlog_label }}</div>
                 </td>
               </tr>
             {% endfor %}
