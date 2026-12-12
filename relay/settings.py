@@ -208,7 +208,8 @@ TASKDECK_SCHEDULES = [
     },
 ]
 
-RELAY_NOINDEX = bool_env("RELAY_NOINDEX", default=False)
+# Coolify already distinguishes the dev service through its allowed hosts.
+RELAY_NOINDEX = "dev.relay.datatalks.club" in ALLOWED_HOSTS
 
 MIDDLEWARE = [
     "mailing.middleware.development_noindex",
