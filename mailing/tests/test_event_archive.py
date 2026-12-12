@@ -7,6 +7,8 @@ from datetime import date, timedelta
 
 import pytest
 from botocore.exceptions import ClientError
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from mailing.audience_ui import scoped_health_summary
@@ -401,14 +403,10 @@ def test_bulk_merge_open_extremes_bumps_updated_at(scope):
 
 
 def test_bulk_merge_open_extremes_chunks_large_batches(scope, db):
-    from django.db import connection
-    from django.test.utils import CaptureQueriesContext
-
-    from mailing.models import Contact as ContactModel
     now = timezone.now()
     ids = []
     for index in range(1200):
-        contact = ContactModel.objects.create(email=f"bulk{index}@example.com")
+        contact = Contact.objects.create(email=f"bulk{index}@example.com")
         ids.append(contact.id)
     ContactEngagementSummary.objects.bulk_create([
         ContactEngagementSummary(contact_id=contact_id, first_open_at=now, last_open_at=now)
