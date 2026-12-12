@@ -110,6 +110,10 @@ def test_dashboard_collapses_sub_threshold_complaints_and_recipients(campaign):
     assert "hidden-recipient@example.com" not in panel.split("<details")[0]
     assert "None above 0.1%" in html
     assert "% complaint rate" in html
+    # Repeated campaign titles stay unambiguous: both the per-campaign rate
+    # row and the collapsed recipient row carry the campaign id, so identical
+    # subjects read as distinct campaigns without inventing a diagnosis.
+    assert html.count(f"campaign #{campaign.id}") >= 2
 
 
 def test_campaign_complaint_rates_uses_campaign_sent_count_without_scanning_recipients(campaign):

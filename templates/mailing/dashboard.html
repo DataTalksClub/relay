@@ -193,7 +193,7 @@
               <div class="compact-row">
                 <div class="compact-row-main"><strong>{{ item.recipient }}</strong></div>
                 <div class="compact-row-meta">
-                  <span class="muted">{{ item.campaign_name }}</span>
+                  <span class="muted">{{ item.campaign_name }}{% if item.campaign_id %} · campaign #{{ item.campaign_id }}{% endif %}</span>
                   <span class="muted">{{ item.complaint_type }}</span>
                   <span class="helptext"><span class="data-time">{{ item.occurred_at|date:"M j, Y H:i" }}</span></span>
                 </div>
