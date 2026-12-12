@@ -62,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_operator = sub.add_parser("operator", help="Run a supported Relay operator action through the admin API.")
     _add_connection_args(p_operator)
     p_operator.add_argument("resource", choices=("campaigns", "contacts", "subscriptions", "templates", "lists", "newsletters", "messages", "stats", "complaints", "archive", "schedules", "jobs", "dead-letters", "events"))
-    p_operator.add_argument("action", choices=("list", "show", "create", "edit", "delete", "stats", "queue", "cancel", "pause", "resume", "stop", "recipients", "recipient-retry", "assume-sent", "unknown-recipients", "unknown-resend", "state", "subscriptions", "tag-add", "tag-remove", "preferences", "erase", "history", "validation", "suppression", "verification", "import", "import-show", "csv-export", "csv-import", "overview", "workers", "tags", "tag-create", "tag-edit", "recipient-list", "recipient-list-upsert", "members", "member-upsert", "member-remove", "members-upsert", "members-reconcile", "list-send", "retry", "bulk-retry", "versions", "publish", "block-types", "block-add", "block-show", "block-edit", "block-delete", "preview", "test-send", "export"))
+    p_operator.add_argument("action", choices=("list", "show", "create", "edit", "delete", "stats", "queue", "cancel", "pause", "resume", "stop", "recipients", "recipient-retry", "assume-sent", "unknown-recipients", "unknown-resend", "state", "subscriptions", "tag-add", "tag-remove", "tag-welcome", "preferences", "erase", "history", "validation", "suppression", "verification", "import", "import-show", "csv-export", "csv-import", "overview", "workers", "tags", "tag-create", "tag-edit", "recipient-list", "recipient-list-upsert", "members", "member-upsert", "member-remove", "members-upsert", "members-reconcile", "list-send", "retry", "bulk-retry", "versions", "publish", "block-types", "block-add", "block-show", "block-edit", "block-delete", "preview", "test-send", "export"))
     p_operator.add_argument("--id", type=int, help="Record id for show or an action.")
     p_operator.add_argument("--ids", help="Comma-separated record ids, e.g. for `subscriptions delete`.")
     p_operator.add_argument("--uuid", help="UUID of a schedule, job, or dead letter for show/retry actions.")
@@ -413,6 +413,11 @@ def cmd_operator(args) -> int:
             suffix = {"subscriptions": "subscriptions", "tag-add": "tags/add", "tag-remove": "tags/remove"}[action]
             path = f"/api/admin/clients/{args.client_id}/contacts/{args.id}/{suffix}"
             method = "POST"
+        elif action == "tag-welcome" and args.client_id:
+            path = f"/api/admin/clients/{args.client_id}/contacts/tag-welcome-send"
+            method = "POST"
+            if not args.confirm:
+                raise ApiError("Tag welcome send can send email. Repeat with --confirm.")
         elif action in {"preferences", "erase"} and args.client_id:
             path = f"/api/admin/clients/{args.client_id}/contacts/{action}"
             method = "PUT" if action == "preferences" else "POST"

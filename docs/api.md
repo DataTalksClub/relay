@@ -126,6 +126,41 @@ DELETE /api/contacts/{contact_id}/tags/{tag_slug}
 
 Use `PUT` to replace the audience tag set. Use single-tag `POST` and `DELETE` for toggle-style client workflows.
 
+### Tag-triggered welcome send
+
+```text
+POST /api/contacts/tag-welcome-send
+```
+
+Mailchimp cohort journeys are retired: no Mailchimp automation may be created
+or re-enabled for course welcomes. This endpoint is their Relay replacement.
+One call ensures an audience tag on every targeted contact and queues the
+approved (active, client-owned) welcome template server-side, so the caller
+never loops per-recipient transactional sends:
+
+```json
+{
+  "audience": "dtc-courses",
+  "client": "dtc-courses",
+  "tag": "ml-zoomcamp-2026",
+  "template_key": "registration-welcome",
+  "idempotency_key": "welcome:ml-zoomcamp-2026:2026-12-12",
+  "context": {"course_name": "ML Zoomcamp", "name": "Learner"},
+  "emails": ["learner@example.com"]
+}
+```
+
+Target exactly one of `emails` (up to 100; unknown addresses are created),
+`contact_ids` (up to 1000; must already be visible to the authenticated
+client scope), or neither to welcome the whole currently tagged cohort.
+`add_tag` defaults to true; pass `add_tag: false` to welcome only contacts
+that already carry the tag and report the rest as `not_tagged` instead of
+tagging them. Per-contact messages use `{idempotency_key}:contact-{id}`, so
+repeating a call replays without duplicating mail. Suppressed contacts
+(hard bounce, complaint) are recorded as `skipped` with a reason, never
+sent. See [tag-triggered-welcome](tag-triggered-welcome.md) for the operator
+runbook (CLI and management command).
+
 ## Subscription APIs
 
 ```text

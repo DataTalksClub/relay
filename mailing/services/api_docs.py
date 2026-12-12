@@ -51,6 +51,7 @@ API_DOC_PATHS = {
     "mailing:api_contact_preferences": "/api/contacts/preferences",
     "mailing:api_contact_preferences_batch": "/api/contacts/preferences/batch",
     "mailing:api_contact_tags": "/api/contacts/{contact_id}/tags",
+    "mailing:api_tag_welcome_send": "/api/contacts/tag-welcome-send",
     "mailing:api_contact_tag": "/api/contacts/{contact_id}/tags/{tag_slug}",
     "mailing:api_contact_verification": "/api/contacts/{contact_id}/verification",
     "mailing:api_contact_validation": "/api/contacts/{contact_id}/validation",
@@ -769,6 +770,7 @@ def endpoint_groups():
                 ),
                 ("POST", "/api/subscriptions/confirm", "Confirm a double opt-in token and enable the category."),
                 ("PUT", "/api/contacts/{contact_id}/tags", "Replace one contact's scoped tags."),
+                ("POST", "/api/contacts/tag-welcome-send", "Ensure a cohort tag and queue the welcome template server-side."),
                 ("POST", "/api/contacts/{contact_id}/tags/{tag_slug}", "Add one scoped tag."),
                 ("DELETE", "/api/contacts/{contact_id}/tags/{tag_slug}", "Remove one scoped tag."),
             ],
@@ -925,6 +927,7 @@ def route_path_map():
         API_DOC_PATHS["mailing:api_contact_validation"]: reverse("mailing:api_contact_validation", args=[123]),
         API_DOC_PATHS["mailing:api_contact_suppression"]: reverse("mailing:api_contact_suppression", args=[123]),
         API_DOC_PATHS["mailing:api_contact_history"]: reverse("mailing:api_contact_history", args=[123]),
+        API_DOC_PATHS["mailing:api_tag_welcome_send"]: reverse("mailing:api_tag_welcome_send"),
         API_DOC_PATHS["mailing:api_client_senders"]: reverse("mailing:api_client_senders"),
         API_DOC_PATHS["mailing:api_campaign"]: reverse(
             "mailing:api_campaign",
@@ -1320,6 +1323,22 @@ OPENAPI_SPEC = {
                 "parameters": [CONTACT_ID_PARAM],
                 "requestBody": json_body("#/components/schemas/TagReplaceRequest"),
                 "responses": bearer_responses(json_response("Contact state", "#/components/schemas/Contact")),
+            }
+        },
+        "/api/contacts/tag-welcome-send": {
+            "post": {
+                "tags": ["Tags", "Transactional"],
+                "summary": "Send course welcome on cohort tag",
+                "description": "Tag-triggered replacement for Mailchimp cohort journeys: ensures the audience tag on every targeted contact (new addresses are created) and queues the active client-owned welcome template server-side in one call, so callers never loop per-recipient transactional sends. Omit both emails and contact_ids to welcome the whole tagged cohort. Repeating a call with the same base idempotency key replays without duplicating per-contact messages.",
+                "security": [{"BearerAuth": []}],
+                "requestBody": json_body("#/components/schemas/TagWelcomeSendRequest"),
+                "responses": bearer_responses(
+                    json_response(
+                        "Tag-triggered welcome send result",
+                        "#/components/schemas/TagWelcomeSendResponse",
+                    ),
+                    accepted=True,
+                ),
             }
         },
         "/api/contacts/{contact_id}/tags/{tag_slug}": {
@@ -2580,6 +2599,35 @@ OPENAPI_SPEC = {
                     },
                 ]
             },
+            "TagWelcomeSendRequest": {
+                "allOf": [
+                    {"$ref": "#/components/schemas/ScopedMutationRequest"},
+                    {
+                        "type": "object",
+                        "required": ["tag", "template_key", "idempotency_key"],
+                        "properties": {
+                            "tag": {"type": "string"},
+                            "template_key": {"type": "string"},
+                            "idempotency_key": {"type": "string"},
+                            "category_tag": {"type": "string"},
+                            "context": {"type": "object"},
+                            "metadata": {"type": "object"},
+                            "from_email": {"type": "string"},
+                            "add_tag": {"type": "boolean", "default": True},
+                            "emails": {
+                                "type": "array",
+                                "items": {"type": "string", "format": "email"},
+                                "description": "New or existing addresses to tag and welcome (max 100). Omit both emails and contact_ids to welcome the whole tagged cohort.",
+                            },
+                            "contact_ids": {
+                                "type": "array",
+                                "items": {"type": "integer"},
+                                "description": "Existing contact ids visible to the authenticated client scope (max 1000). Mutually exclusive with emails.",
+                            },
+                        },
+                    },
+                ]
+            },
             "ContactUpsertRequest": {
                 "allOf": [
                     {"$ref": "#/components/schemas/ScopedMutationRequest"},
@@ -3070,6 +3118,22 @@ OPENAPI_SPEC = {
                     "enqueued_count": {"type": "integer"},
                     "skipped_count": {"type": "integer"},
                     "idempotent_replay_count": {"type": "integer"},
+                },
+            },
+            "TagWelcomeSendResponse": {
+                "type": "object",
+                "properties": {
+                    "tag": {"type": "string"},
+                    "audience": {"type": "string"},
+                    "client": {"type": "string"},
+                    "template_key": {"type": "string"},
+                    "idempotency_key": {"type": "string"},
+                    "targeted_count": {"type": "integer"},
+                    "created_count": {"type": "integer"},
+                    "enqueued_count": {"type": "integer"},
+                    "skipped_count": {"type": "integer"},
+                    "idempotent_replay_count": {"type": "integer"},
+                    "not_tagged_count": {"type": "integer"},
                 },
             },
             "EmailValidationState": {

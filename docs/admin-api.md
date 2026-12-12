@@ -95,7 +95,11 @@ curl "$RELAY_URL/api/admin/clients/1/contacts.csv?audience=dtc-courses&client=dt
 CSV imports use `clients/{id}/contacts/imports/csv`, with the same JSON `csv`
 string or multipart `file` upload as the client endpoint. This namespace also
 covers recipient lists, transactional sends/templates, campaign workflows,
-contact history and Mailchimp settings. See [client API contracts](api.md).
+contact history and Mailchimp settings. The tag-triggered welcome send
+(`clients/{id}/contacts/tag-welcome-send`, CLI
+`relay operator contacts tag-welcome --client-id {id} --confirm --data-file`)
+is the Mailchimp cohort-journey replacement; see the
+[tag-triggered welcome runbook](tag-triggered-welcome.md). See [client API contracts](api.md).
 
 ## Full-data transfer
 

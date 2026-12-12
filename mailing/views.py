@@ -206,6 +206,7 @@ from mailing.services.ses_webhooks import (
     check_sns_body_size,
     ingest_sns_webhook,
 )
+from mailing.services.tag_welcome import send_tag_welcome_for_client
 from mailing.services.tokens import get_recipient_by_unsubscribe_token, is_test_unsubscribe_token
 from mailing.services.tracking import TRANSPARENT_GIF, apply_resubscribe, apply_unsubscribe, record_click, record_open
 from mailing.services.transactional import (
@@ -2361,6 +2362,26 @@ def api_recipient_list_transactional_send(request, list_key):
     try:
         payload = send_transactional_email_to_recipient_list_for_client(
             list_key,
+            json_request_body(request),
+            client,
+        )
+    except ApiValidationError as exc:
+        return validation_error_response(exc)
+
+    return JsonResponse(payload, status=202)
+
+
+@csrf_exempt
+def api_tag_welcome_send(request):
+    if request.method != "POST":
+        return method_not_allowed_response(["POST"])
+
+    client, error_response = authenticate_api_request(request)
+    if error_response:
+        return error_response
+
+    try:
+        payload = send_tag_welcome_for_client(
             json_request_body(request),
             client,
         )

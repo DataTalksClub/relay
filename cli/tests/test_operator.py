@@ -315,3 +315,46 @@ def test_csv_export_does_not_overwrite_existing_backup(tmp_path, capsys):
         ]) == 1
     assert output.read_text() == "original"
     assert capsys.readouterr().out == ""
+
+
+def test_contacts_tag_welcome_requires_confirmation(capsys, tmp_path):
+    data_file = tmp_path / "welcome.json"
+    data_file.write_text('{"audience": "dtc-courses", "tag": "ml-zoomcamp-2026"}')
+    result = cli.main([
+        "operator", "contacts", "tag-welcome", "--client-id", "3",
+        "--data-file", str(data_file), "--url", "https://relay.test",
+        "--api-key", "relay_admin_test",
+    ])
+    assert result == 1
+    assert "--confirm" in capsys.readouterr().err
+
+
+def test_contacts_tag_welcome_posts_to_admin_scoped_endpoint(tmp_path):
+    data_file = tmp_path / "welcome.json"
+    data_file.write_text(
+        '{"audience": "dtc-courses", "client": "dtc-courses", "tag": "ml-zoomcamp-2026", '
+        '"template_key": "registration-welcome", "idempotency_key": "welcome:001", '
+        '"context": {"course_name": "ML Zoomcamp"}, "emails": ["learner@example.com"]}'
+    )
+    with patch(
+        "datamailer_cli.api.DatamailerClient.request", return_value=(202, {"enqueued_count": 1})
+    ) as request:
+        result = cli.main([
+            "operator", "contacts", "tag-welcome", "--client-id", "3", "--confirm",
+            "--data-file", str(data_file), "--url", "https://relay.test",
+            "--api-key", "relay_admin_test",
+        ])
+    assert result == 0
+    request.assert_called_once_with(
+        "POST", "/api/admin/clients/3/contacts/tag-welcome-send",
+        payload={
+            "audience": "dtc-courses",
+            "client": "dtc-courses",
+            "tag": "ml-zoomcamp-2026",
+            "template_key": "registration-welcome",
+            "idempotency_key": "welcome:001",
+            "context": {"course_name": "ML Zoomcamp"},
+            "emails": ["learner@example.com"],
+        },
+        query=None,
+    )

@@ -103,6 +103,7 @@ relay operator campaigns recipients --client-id 3 --client-slug website --audien
 relay operator contacts list
 relay operator complaints list
 relay operator contacts history --client-id 3 --id 27
+relay operator contacts tag-welcome --client-id 3 --confirm --data-file welcome.json
 relay operator lists list
 relay operator lists members --client-id 3 --client-slug website --audience weekly --key weekly-recipients
 relay operator newsletters list --client-id 3
@@ -119,7 +120,10 @@ relay operator subscriptions delete --client-id 2 --ids 101,102 --confirm
 
 `relay operator` actions use a Relay admin API key. Campaign queueing requires
 an explicit `--confirm`; bulk retry without it only runs when the JSON file sets
-`"dry_run": true`. `subscriptions delete` is a dry run unless `--confirm` is
+`"dry_run": true`. `contacts tag-welcome` is the tag-triggered course welcome
+send (Mailchimp journeys replacement): one call ensures the cohort tag and
+queues the welcome template server-side, so no per-recipient send loop is
+needed; it requires `--confirm` and a `--data-file` body. `subscriptions delete` is a dry run unless `--confirm` is
 given: it lists the rows (id, audience, client, status, verified_at; never
 emails) and deletes nothing. See "Delete subscription rows by id" in
 [`docs/admin-api.md`](../docs/admin-api.md). `relay api METHOD /api/...` is available for API
