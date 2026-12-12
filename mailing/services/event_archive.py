@@ -546,9 +546,11 @@ def bulk_add_monthly_opens(monthly):
                 contact_id=contact_id, audience_id=audience_id, client_id=client_id,
                 year_month=year_month, opens=opens, clicks=0))
     if to_update:
-        ContactMonthlyEngagement.objects.bulk_update(to_update, ["opens"])
+        # Chunked: one giant CASE per field stalls (or blows the param
+        # limit) once a flush holds tens of thousands of contacts.
+        ContactMonthlyEngagement.objects.bulk_update(to_update, ["opens"], batch_size=500)
     if to_create:
-        ContactMonthlyEngagement.objects.bulk_create(to_create)
+        ContactMonthlyEngagement.objects.bulk_create(to_create, batch_size=1000)
 
 
 def bulk_merge_open_extremes(extremes):
@@ -558,6 +560,7 @@ def bulk_merge_open_extremes(extremes):
         return
     existing = ContactEngagementSummary.objects.filter(
         contact_id__in=contact_ids).in_bulk(field_name="contact_id")
+    now = timezone.now()
     to_update, to_create = [], []
     for contact_id, slot in extremes.items():
         summary = existing.get(contact_id)
@@ -574,12 +577,15 @@ def bulk_merge_open_extremes(extremes):
             summary.last_open_at = slot["last_open_at"]
             changed = True
         if changed:
+            summary.updated_at = now
             to_update.append(summary)
     if to_create:
-        ContactEngagementSummary.objects.bulk_create(to_create)
+        ContactEngagementSummary.objects.bulk_create(to_create, batch_size=1000)
     if to_update:
+        # Chunked: a single CASE-WHEN per contact stalls past a few thousand
+        # rows (observed: one 2000-row bulk_update burned an hour of CPU).
         ContactEngagementSummary.objects.bulk_update(
-            to_update, ["first_open_at", "last_open_at", "updated_at"])
+            to_update, ["first_open_at", "last_open_at", "updated_at"], batch_size=500)
 
 
 def mailchimp_campaign_map():

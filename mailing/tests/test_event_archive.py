@@ -31,6 +31,7 @@ from mailing.services import event_archive
 from mailing.services.campaign_link_stats import campaign_link_click_stats
 from mailing.services.event_archive import (
     backfill_mailchimp_opens,
+    bulk_merge_open_extremes,
     encode_event,
     event_source,
     load_manifest,
@@ -373,3 +374,52 @@ def test_rollup_skips_audienceless_rows_in_monthly_but_keeps_extremes(scope):
     assert not ContactMonthlyEngagement.objects.exists()
     summary = ContactEngagementSummary.objects.get(contact=scope["contact"])
     assert summary.first_open_at is not None and summary.last_open_at is not None
+
+
+def test_bulk_merge_open_extremes_bumps_updated_at(scope):
+    stale = timezone.now() - timedelta(days=90)
+    summary = ContactEngagementSummary.objects.create(
+        contact=scope["contact"], first_open_at=stale, last_open_at=stale)
+    ContactEngagementSummary.objects.filter(pk=summary.pk).update(updated_at=stale)
+    summary.refresh_from_db()
+    assert summary.updated_at <= stale + timedelta(seconds=5)
+
+    widened_first = stale - timedelta(days=1)
+    bulk_merge_open_extremes({scope["contact"].id: {
+        "first_open_at": widened_first, "last_open_at": summary.last_open_at}})
+    summary.refresh_from_db()
+    assert summary.first_open_at == widened_first
+    # updated_at must move (Django bulk_update skips auto_now unless listed).
+    assert summary.updated_at > stale + timedelta(seconds=5)
+
+    # A merge that changes nothing leaves updated_at alone.
+    before = summary.updated_at
+    bulk_merge_open_extremes({scope["contact"].id: {
+        "first_open_at": widened_first, "last_open_at": summary.last_open_at}})
+    summary.refresh_from_db()
+    assert summary.updated_at == before
+
+
+def test_bulk_merge_open_extremes_chunks_large_batches(scope, db):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from mailing.models import Contact as ContactModel
+    now = timezone.now()
+    ids = []
+    for index in range(1200):
+        contact = ContactModel.objects.create(email=f"bulk{index}@example.com")
+        ids.append(contact.id)
+    ContactEngagementSummary.objects.bulk_create([
+        ContactEngagementSummary(contact_id=contact_id, first_open_at=now, last_open_at=now)
+        for contact_id in ids])
+    with CaptureQueriesContext(connection) as captured:
+        bulk_merge_open_extremes({
+            contact_id: {"first_open_at": now - timedelta(days=1), "last_open_at": now}
+            for contact_id in ids})
+    update_queries = [query for query in captured
+                      if query["sql"].strip().upper().startswith("UPDATE")]
+    # batch_size=500 over 1200 changed rows -> 3 UPDATE statements, not one giant CASE.
+    assert len(update_queries) == 3
+    assert ContactEngagementSummary.objects.filter(
+        first_open_at__lt=now, contact_id__in=ids).count() == 1200
