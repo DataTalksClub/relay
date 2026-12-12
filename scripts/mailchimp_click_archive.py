@@ -8,6 +8,7 @@ its Windows ACL before execution; POSIX directories/files use 0700/0600.
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -112,7 +113,10 @@ class MailchimpGET:
                     raise ArchiveError(f"Mailchimp GET failed (HTTP {error.code})") from None
                 delay = error.headers.get("Retry-After", "") if error.headers else ""
                 self.sleep(min(float(delay) if delay.isdigit() else 2**attempt, 120))
-            except (URLError, TimeoutError, OSError):
+            except (URLError, TimeoutError, OSError, http.client.HTTPException):
+                # http.client errors (IncompleteRead on a truncated chunked
+                # response, RemoteDisconnected, ...) are transport failures,
+                # not API answers: retry them like any other network error.
                 if attempt + 1 == self.attempts:
                     raise ArchiveError("Mailchimp GET failed (network error)") from None
                 self.sleep(min(2**attempt, 120))

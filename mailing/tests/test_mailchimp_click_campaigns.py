@@ -208,6 +208,55 @@ def test_owned_history_rejects_different_archive_window(scope):
         run(scope, apply=True, allow_create=True)
 
 
+def rewindow(scope, timestamps, start, end):
+    """Rebuild the fixture archive for a complementary extraction window."""
+    write_click_archive(scope, timestamps=timestamps)
+    rewrite_artifact(scope, "campaigns.json", encoded([{
+        "id": "mc-campaign", "list_id": "list-one", "campaign_title": "Historical newsletter",
+        "subject_line": "History subject", "send_time": "2025-10-01T09:00:00Z",
+        "clicks": {"clicks_total": 99999}}]))
+    path = scope["root"] / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["window"] = {"start_inclusive": start, "end_inclusive": end, "timezone": "Europe/Berlin"}
+    path.write_bytes(encoded(manifest))
+
+
+def test_owned_history_allows_disjoint_earlier_window_without_mutating_row(scope):
+    mapping, _ = run(scope, apply=True, allow_create=True)
+    campaign_id = mapping["mc-campaign"]
+    before = Campaign.objects.values().get(pk=campaign_id)
+    rewindow(scope, ("2024-05-01T10:00:00Z",), "2020-01-01T00:00:00Z", "2025-11-10T23:00:00Z")
+    second_mapping, second_report = run(scope, apply=True, allow_create=True)
+    assert second_mapping == {"mc-campaign": campaign_id}
+    assert second_report["counts"] == {"existing": 1}
+    assert Campaign.objects.values().get(pk=campaign_id) == before
+
+
+def test_owned_history_allows_disjoint_later_window(scope):
+    mapping, _ = run(scope, apply=True, allow_create=True)
+    rewindow(scope, ("2027-01-01T00:00:00Z",), "2026-11-11T18:00:01Z", "2027-06-01T00:00:00Z")
+    assert run(scope, apply=True, allow_create=True)[0] == mapping
+
+
+def test_owned_history_rejects_overlapping_window_shift(scope):
+    mapping, _ = run(scope, apply=True, allow_create=True)
+    path = scope["root"] / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["window"]["start_inclusive"] = "2025-11-10T22:59:59Z"
+    path.write_bytes(encoded(manifest))
+    with pytest.raises(ClickImportError, match="incompatible archive window or click counts"):
+        run(scope, apply=True, allow_create=True)
+    assert Campaign.objects.values().get(pk=mapping["mc-campaign"])["click_count"] == 3
+
+
+def test_owned_history_rejects_different_window_with_malformed_provenance(scope):
+    mapping, _ = run(scope, apply=True, allow_create=True)
+    Campaign.objects.filter(pk=mapping["mc-campaign"]).update(
+        metadata={"historical_import": True, "provider": "mailchimp", "mailchimp": {}})
+    with pytest.raises(ClickImportError, match="incompatible archive window or click counts"):
+        run(scope, apply=True, allow_create=True)
+
+
 def test_owned_history_allows_same_window_counts_after_manifest_reverification(scope):
     mapping, _ = run(scope, apply=True, allow_create=True)
     path = scope["root"] / "manifest.json"

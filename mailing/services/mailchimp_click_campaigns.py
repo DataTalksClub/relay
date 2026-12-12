@@ -95,14 +95,34 @@ def validate_explicit_canonical(alias, target, campaign_id, datacenter, list_id,
     return current
 
 
+def windows_are_disjoint(first, second):
+    """True when two extraction windows cannot share an event instant.
+
+    Abutting bounds (one end equals the other start) count as disjoint: each
+    archive includes only its own side of the shared instant.
+    """
+    try:
+        first_start, first_end = timestamp(first["start_inclusive"]), timestamp(first["end_inclusive"])
+        second_start, second_end = timestamp(second["start_inclusive"]), timestamp(second["end_inclusive"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    return second_start >= first_end or first_start >= second_end
+
+
 def validate_owned_history(campaign, source, archive):
     if campaign.metadata.get("historical_import") is not True or campaign.metadata.get("provider") != "mailchimp":
         return
     provenance = campaign.metadata.get("mailchimp", {})
-    if (provenance.get("window") != archive.manifest["window"]
-            or campaign.click_count != source["source_click_count"]
-            or campaign.unique_click_count != source["source_unique_click_count"]):
+    if provenance.get("window") == archive.manifest["window"]:
+        if (campaign.click_count != source["source_click_count"]
+                or campaign.unique_click_count != source["source_unique_click_count"]):
+            raise ClickImportError("Owned historical campaign has an incompatible archive window or click counts")
+        return
+    if not windows_are_disjoint(provenance.get("window"), archive.manifest["window"]):
         raise ClickImportError("Owned historical campaign has an incompatible archive window or click counts")
+    # Complementary window: same source campaign, disjoint extraction bounds.
+    # The row keeps its first-window counts and provenance; the new window's
+    # per-contact events import under the same campaign without touching it.
 
 
 def find_existing(campaign_id, datacenter, list_id, campaigns, explicit, client, audience):
