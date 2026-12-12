@@ -32,6 +32,11 @@ def reset_archive_gates():
     services._ARCHIVE_LAST_RUN_DATE = None
 
 
+@pytest.fixture
+def archive_enabled(settings):
+    settings.RELAY_EVENT_ARCHIVE_ENABLED = True
+
+
 def test_rollup_runs_once_per_utc_day():
     with patch("jobs.services.rollup_finished_engagement_days", return_value=(2, 10)) as run:
         assert rollup_engagement_summaries() == (2, 10)
@@ -56,14 +61,14 @@ def test_rollup_failure_never_raises_and_stays_gated_that_day():
     assert run.call_count == 1
 
 
-def test_archive_runs_once_per_utc_day():
+def test_archive_runs_once_per_utc_day(archive_enabled):
     with patch("jobs.services.run_event_archive", return_value={"deleted_rows": 3}) as run:
         assert archive_old_email_events() == {"deleted_rows": 3}
         assert archive_old_email_events() == {"deleted_rows": 0, "skipped": True}
     assert run.call_count == 1
 
 
-def test_archive_failure_never_raises_and_stays_gated_that_day():
+def test_archive_failure_never_raises_and_stays_gated_that_day(archive_enabled):
     with patch("jobs.services.run_event_archive", side_effect=RuntimeError("s3 down")) as run:
         assert archive_old_email_events() == {"deleted_rows": 0, "failed": True}
         assert archive_old_email_events() == {"deleted_rows": 0, "skipped": True}

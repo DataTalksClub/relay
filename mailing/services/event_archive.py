@@ -259,6 +259,37 @@ def manifest_files_for_range(manifest, since, until):
     return sorted(selected, key=lambda item: (item["day"], item["key"]))
 
 
+def upload_parquet_groups(client, manifest, groups, run_id, extras=None):
+    """Upload encoded row groups, verify each by sha256 round-trip.
+
+    ``groups`` maps (source, day) -> list of encoded row dicts; ``extras``
+    optionally maps the same keys to extra manifest fields. Returns
+    (uploaded_entries, bytes_uploaded). Appends to ``manifest`` (caller
+    saves it) but deletes nothing. Any verification failure raises.
+    """
+    uploaded, part, total_bytes = [], 0, 0
+    for (source, day), rows in sorted(groups.items()):
+        payload = events_to_parquet_bytes(rows)
+        digest = hashlib.sha256(payload).hexdigest()
+        key = parquet_key(source, day, run_id, part)
+        part += 1
+        client.put_object(Bucket=archive_bucket(), Key=key, Body=payload,
+                          ContentType="application/octet-stream")
+        check = client.get_object(Bucket=archive_bucket(), Key=key)["Body"].read()
+        if hashlib.sha256(check).hexdigest() != digest:
+            raise ValueError(f"archive upload verification failed for {key}")
+        entry = {
+            "key": key, "sha256": digest, "rows": len(rows), "bytes": len(payload),
+            "source": source, "day": day.isoformat(),
+        }
+        if extras and (source, day) in extras:
+            entry.update(extras[(source, day)])
+        uploaded.append(entry)
+        total_bytes += len(payload)
+    manifest["files"].extend(uploaded)
+    return uploaded, total_bytes
+
+
 # ---------------------------------------------------------------------------
 # Daily engagement rollup (ledger-gated; archive deletes only rolled days)
 # ---------------------------------------------------------------------------
@@ -312,10 +343,11 @@ def link_identity(contact_id, metadata):
 def rollup_engagement_day(day):
     """Fold one complete UTC day of events into the summary tables.
 
-    Single streaming pass over the day's rows. Re-running a rolled day with
-    its raw events intact yields identical values (monthly rows are replaced,
-    summary extremes only move outward, link totals would double-count, so
-    callers must not re-roll rolled days -- the ledger guarantees that).
+    Single streaming pass over the day's rows. Monthly open/click counts
+    accumulate (+=) so independent sources for the same day compose: the
+    ledger guarantees each Postgres day folds once, and the one-off
+    Mailchimp-opens backfill folds the raw-archive opens exactly once.
+    Extremes merge by min/max and are safe to re-merge.
     """
     start = timezone.make_aware(datetime.combine(day, datetime.min.time()))
     end = start + timedelta(days=1)
@@ -358,11 +390,18 @@ def rollup_engagement_day(day):
                 identity or f"row:{campaign_id}:{url}:{total}")
 
     for (contact_id, audience_id, client_id), (opens, clicks) in monthly_counts.items():
+        if not (opens or clicks):
+            continue
+        stat, _ = ContactMonthlyEngagement.objects.get_or_create(
+            contact_id=contact_id, audience_id=audience_id, client_id=client_id,
+            year_month=year_month, defaults={"opens": 0, "clicks": 0})
+        # Accumulate (+=): the Mailchimp-opens backfill and this rollup each
+        # fold disjoint sources for the same day exactly once (ledger-gated
+        # here, one-off there).
         if opens or clicks:
-            ContactMonthlyEngagement.objects.update_or_create(
-                contact_id=contact_id, audience_id=audience_id, client_id=client_id,
-                year_month=year_month, defaults={"opens": opens, "clicks": clicks},
-            )
+            stat.opens += opens
+            stat.clicks += clicks
+            stat.save(update_fields=["opens", "clicks"])
     for contact_id, slot in extremes.items():
         summary, _ = ContactEngagementSummary.objects.get_or_create(contact_id=contact_id)
         updates = {}
@@ -411,6 +450,184 @@ def rollup_finished_engagement_days(*, today=None, max_days=None):
 
 
 # ---------------------------------------------------------------------------
+# Mailchimp opens backfill: raw opens.jsonl -> Parquet + summaries (one-off)
+# ---------------------------------------------------------------------------
+
+# Rows kept in memory per flush; each flush uploads one Parquet part per day.
+BACKFILL_FLUSH_ROWS = 200000
+
+
+def encode_mailchimp_open(row, campaign_info, contact_id):
+    """Encode one normalized opens.jsonl row to the Parquet schema dict."""
+    occurred = row["timestamp"]
+    if isinstance(occurred, str):
+        occurred = datetime.fromisoformat(occurred.replace("Z", "+00:00"))
+    if timezone.is_naive(occurred):
+        occurred = timezone.make_aware(occurred, timezone.utc)
+    relay_id, client_id, audience_id = campaign_info or (0, 0, 0)
+    return {
+        "source": "mailchimp",
+        "event_id": 0,  # no Postgres row; rehydrate assigns fresh ids
+        "source_event_id": row["source_event_id"],
+        "event_type": EmailEventType.OPEN,
+        "occurred_at": occurred,
+        "campaign_id": relay_id,
+        "campaign_external_key": "",
+        "campaign_recipient_id": 0,
+        "transactional_message_id": 0,
+        "template_key": "",
+        "contact_id": contact_id,
+        "client_id": client_id,
+        "audience_id": audience_id,
+        "email_sha256": email_sha256(row.get("email_address", "")),
+        "topic": "",
+        "url": "",
+        "ip": row.get("ip", "") or "",
+        "country": "",
+        "city": "",
+        "metadata_json": json.dumps({
+            "provider": "mailchimp",
+            "mailchimp": {key: row.get(key) for key in
+                          ("campaign_id", "list_id", "email_id", "occurrence")},
+        }, sort_keys=True),
+    }
+
+
+def mailchimp_campaign_map():
+    """Map (mailchimp campaign_id, list_id) -> (relay id, client id, audience id)."""
+    from mailing.models import Campaign  # noqa: PLC0415 - avoid import cycle at load
+
+    mapping = {}
+    for campaign in Campaign.objects.filter(
+            metadata__provider="mailchimp", metadata__historical_import=True).only(
+            "id", "client_id", "audience_id", "metadata").iterator(chunk_size=2000):
+        provenance = (campaign.metadata or {}).get("mailchimp", {})
+        if isinstance(provenance, dict) and provenance.get("campaign_id") and provenance.get("list_id"):
+            mapping[(provenance["campaign_id"], provenance["list_id"])] = (
+                campaign.pk, campaign.client_id, campaign.audience_id)
+    return mapping
+
+
+def backfill_mailchimp_opens(*, opens_path, dry_run=False, client=None, run_id=None):
+    """Write a normalized opens.jsonl archive into the Parquet dataset.
+
+    Opens never enter Postgres (Parquet-only, per the analytics plan); this
+    folds them into ContactMonthlyEngagement/ContactEngagementSummary for
+    matched contacts (additive, same convention as the daily rollup) and
+    uploads one Parquet part per day. Manual one-off: run once per archive
+    file. Returns a report dict; dry-run streams the file and reports
+    rows/days/contacts without uploading or writing summaries.
+    """
+    from mailing.models import Contact  # noqa: PLC0415 - avoid import cycle at load
+
+    run_id = run_id or timezone.now().strftime("%Y%m%dT%H%M%S")
+    if client is None and not dry_run:
+        client = archive_s3_client()
+    manifest = load_manifest(client) if not dry_run else {"version": MANIFEST_VERSION, "files": []}
+    campaign_map = {} if dry_run else mailchimp_campaign_map()
+    counts = {"rows_seen": 0, "uploaded": 0, "bytes": 0, "files": 0,
+              "contacts_matched": 0, "contacts_unlinked": 0, "campaigns_mapped": 0,
+              "campaigns_unmapped": 0}
+    days = set()
+    contact_map = {}
+    if not dry_run:
+        # Pass 1: collect distinct emails, then resolve all contacts at once.
+        emails = set()
+        with open(opens_path, encoding="utf-8") as stream:
+            for line in stream:
+                email = (json.loads(line).get("email_address") or "").strip().casefold()
+                if email:
+                    emails.add(email)
+        emails = sorted(emails)
+        for index in range(0, len(emails), 5000):
+            chunk = emails[index:index + 5000]
+            contact_map.update(Contact.objects.filter(
+                normalized_email__in=chunk).values_list("normalized_email", "id"))
+
+    def flush(buffer):
+        groups, monthly, extremes = {}, {}, {}
+        for encoded, info, contact_id, attributed in buffer:
+            day = encoded["occurred_at"].date()
+            groups.setdefault(("mailchimp", day), []).append(encoded)
+            if not attributed:
+                continue
+            key = (contact_id, info[2], info[1])
+            year_month = f"{day.year:04d}-{day.month:02d}"
+            slot = monthly.setdefault((key, year_month), 0)
+            monthly[(key, year_month)] = slot + 1
+            slot2 = extremes.setdefault(contact_id, {})
+            occurred = encoded["occurred_at"]
+            slot2["first_open_at"] = min(slot2.get("first_open_at") or occurred, occurred)
+            slot2["last_open_at"] = max(slot2.get("last_open_at") or occurred, occurred)
+        if not dry_run:
+            uploaded, batch_bytes = upload_parquet_groups(client, manifest, groups, run_id)
+            counts["uploaded"] += sum(entry["rows"] for entry in uploaded)
+            counts["bytes"] += batch_bytes
+            counts["files"] += len(uploaded)
+            for (contact_scope, year_month), opens in monthly.items():
+                (contact_id, audience_id, client_id) = contact_scope
+                stat, _ = ContactMonthlyEngagement.objects.get_or_create(
+                    contact_id=contact_id, audience_id=audience_id, client_id=client_id,
+                    year_month=year_month, defaults={"opens": 0, "clicks": 0})
+                stat.opens += opens
+                stat.save(update_fields=["opens"])
+            for contact_id, slot in extremes.items():
+                summary, _ = ContactEngagementSummary.objects.get_or_create(contact_id=contact_id)
+                changed = False
+                if summary.first_open_at is None or slot["first_open_at"] < summary.first_open_at:
+                    summary.first_open_at = slot["first_open_at"]
+                    changed = True
+                if summary.last_open_at is None or slot["last_open_at"] > summary.last_open_at:
+                    summary.last_open_at = slot["last_open_at"]
+                    changed = True
+                if changed:
+                    summary.save(update_fields=["first_open_at", "last_open_at", "updated_at"])
+        else:
+            counts["uploaded"] += sum(len(rows) for rows in groups.values())
+
+    buffer = []
+    with open(opens_path, encoding="utf-8") as stream:
+        for line in stream:
+            row = json.loads(line)
+            counts["rows_seen"] += 1
+            info = campaign_map.get((row["campaign_id"], row["list_id"]))
+            if info is None:
+                counts["campaigns_unmapped"] += 1
+                if dry_run:
+                    continue
+                info = (0, 0, 0)
+            else:
+                counts["campaigns_mapped"] += 1
+            email = (row.get("email_address") or "").strip().casefold()
+            contact_id = contact_map.get(email, 0) if email else 0
+            # Fully attributed rows (known contact + mapped Relay campaign)
+            # fold into the summaries; the rest is Parquet-only.
+            attributed = bool(contact_id) and info != (0, 0, 0)
+            if attributed:
+                counts["contacts_matched"] += 1
+            else:
+                counts["contacts_unlinked"] += 1
+            days.add(row["timestamp"][:10])
+            buffer.append((encode_mailchimp_open(
+                row, info if info != (0, 0, 0) else None, contact_id), info, contact_id, attributed))
+            if len(buffer) >= BACKFILL_FLUSH_ROWS:
+                flush(buffer)
+                buffer = []
+    flush(buffer)
+    if not dry_run:
+        manifest["updated_at"] = timezone.now().isoformat()
+        save_manifest(client, manifest)
+    logger.info("mailchimp opens backfill rows=%d files=%d bytes=%d",
+                counts["rows_seen"], counts["files"], counts["bytes"])
+    return {"dry_run": dry_run, "rows_seen": counts["rows_seen"], "uploaded_rows": counts["uploaded"],
+            "bytes": counts["bytes"], "files": counts["files"], "days": len(days),
+            "contacts_matched": counts["contacts_matched"],
+            "contacts_unlinked": counts["contacts_unlinked"],
+            "campaigns_mapped": counts["campaigns_mapped"],
+            "campaigns_unmapped": counts["campaigns_unmapped"]}
+
+
+# ---------------------------------------------------------------------------
 # Archive: select -> Parquet -> upload -> verify -> manifest -> delete
 # ---------------------------------------------------------------------------
 
@@ -443,10 +660,15 @@ def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None,
                 "selected_rows": 0, "files": [], "deleted_rows": 0, "bytes_uploaded": 0,
                 "waiting_on_rollup": True}
     unrolled = set(unrolled_before_cutoff)
-    base = (EmailEvent.objects.filter(created_at__lt=cutoff_start)
-            .select_related("contact", "campaign", "transactional_message")
-            .order_by("created_at", "id"))
-    total_eligible = base.exclude(created_at__date__in=unrolled).count() if unrolled else base.count()
+    base = EmailEvent.objects.filter(created_at__lt=cutoff_start)
+    if unrolled:
+        # Oldest-first cursor pagination must skip unrolled days itself: the
+        # first batch otherwise stops on the oldest unrolled day even when
+        # rolled days with eligible rows exist later in the order.
+        base = base.exclude(created_at__date__in=unrolled)
+    base = base.select_related("contact", "campaign", "transactional_message").order_by(
+        "created_at", "id")
+    total_eligible = base.count()
     report = {
         "dry_run": dry_run,
         "cutoff": cutoff.isoformat(),
@@ -460,7 +682,6 @@ def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None,
     if client is None and not dry_run:
         client = archive_s3_client()
     manifest = None
-    part = 0
     fetched = 0
     last_seen = None  # (created_at, id) cursor
     while fetched < max_rows:
@@ -480,36 +701,34 @@ def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None,
         for event in rows:
             groups.setdefault((event_source(event), event.created_at.date()), []).append(event)
         verified_ids = []
-        for (source, day), events in sorted(groups.items()):
-            encoded = [encode_event(event, source) for event in events]
-            payload = events_to_parquet_bytes(encoded)
-            digest = hashlib.sha256(payload).hexdigest()
-            if dry_run:
+        if dry_run:
+            for (source, day), events in sorted(groups.items()):
+                encoded = [encode_event(event, source) for event in events]
+                payload = events_to_parquet_bytes(encoded)
                 report["selected_rows"] += len(events)
                 report["estimated_bytes"] = report.get("estimated_bytes", 0) + len(payload)
                 report.setdefault("groups", []).append(
                     {"source": source, "day": day.isoformat(), "rows": len(events)})
-                continue
-            key = parquet_key(source, day, run_id, part)
-            part += 1
-            client.put_object(Bucket=archive_bucket(), Key=key, Body=payload,
-                              ContentType="application/octet-stream")
-            check = client.get_object(Bucket=archive_bucket(), Key=key)["Body"].read()
-            if hashlib.sha256(check).hexdigest() != digest:
-                raise ValueError(f"archive upload verification failed for {key}")
-            if manifest is None:
-                manifest = load_manifest(client)
-            manifest["files"].append({
-                "key": key, "sha256": digest, "rows": len(events), "bytes": len(payload),
-                "source": source, "day": day.isoformat(),
-                "min_id": min(e.pk for e in events), "max_id": max(e.pk for e in events),
-                "min_at": min(e.created_at for e in events).isoformat(),
-                "max_at": max(e.created_at for e in events).isoformat(),
-            })
-            report["bytes_uploaded"] += len(payload)
-            report["files"].append(manifest["files"][-1])
-            verified_ids.extend(event.pk for event in events)
-        if not dry_run:
+        else:
+            try:
+                encoded_groups, extras = {}, {}
+                for (source, day), events in groups.items():
+                    encoded_groups[(source, day)] = [encode_event(event, source) for event in events]
+                    extras[(source, day)] = {
+                        "min_id": min(e.pk for e in events), "max_id": max(e.pk for e in events),
+                        "min_at": min(e.created_at for e in events).isoformat(),
+                        "max_at": max(e.created_at for e in events).isoformat(),
+                    }
+                if manifest is None:
+                    manifest = load_manifest(client)
+                uploaded, batch_bytes = upload_parquet_groups(client, manifest, encoded_groups,
+                                                              run_id, extras=extras)
+                report["bytes_uploaded"] += batch_bytes
+                report["files"].extend(uploaded)
+                verified_ids = [event.pk for events in groups.values() for event in events]
+            except Exception:
+                logger.exception("event archive upload failed; deleting nothing")
+                raise
             ordered = sorted(verified_ids)
             deleted = 0
             for index in range(0, len(ordered), DELETE_CHUNK_ROWS):
@@ -549,6 +768,8 @@ def rehydrate_event_range(*, since, until, dry_run=False, client=None, batch_siz
 
     Original primary keys are reused (deleted ids sit below the sequence, so
     no collision); rows whose pk already exists are skipped and reported.
+    Backfilled rows without a source pk (event_id 0, e.g. raw-archive
+    opens) get fresh ids, matched on source_event_id to stay idempotent.
     Restores campaign/contact/client/audience links and original timestamps.
     """
     import pyarrow.parquet as _pq  # noqa: PLC0415 - heavy import only on demand
@@ -559,6 +780,30 @@ def rehydrate_event_range(*, since, until, dry_run=False, client=None, batch_siz
     entries = manifest_files_for_range(manifest, since, until)
     report = {"dry_run": dry_run, "since": since.isoformat(), "until": until.isoformat(),
               "files": len(entries), "rows_seen": 0, "inserted": 0, "skipped_existing": 0}
+
+    def build_event(row, pk):
+        occurred = row["occurred_at"]
+        if timezone.is_naive(occurred):
+            occurred = timezone.make_aware(occurred, timezone.utc)
+        return EmailEvent(
+            id=pk,
+            campaign_id=row["campaign_id"] or None,
+            campaign_recipient_id=row["campaign_recipient_id"] or None,
+            transactional_message_id=row["transactional_message_id"] or None,
+            contact_id=row["contact_id"] or None,
+            client_id=row["client_id"] or None,
+            audience_id=row["audience_id"] or None,
+            event_type=row["event_type"],
+            provider_event_id=row["source_event_id"]
+            if not row["source_event_id"].startswith("relay:") else "",
+            url=row["url"] or "",
+            ip=row["ip"] or None,
+            country=row["country"] or None,
+            city=row["city"] or None,
+            metadata=json.loads(row["metadata_json"] or "{}"),
+            created_at=occurred,
+        ), occurred
+
     for entry in entries:
         payload = client.get_object(Bucket=archive_bucket(), Key=entry["key"])["Body"].read()
         if hashlib.sha256(payload).hexdigest() != entry["sha256"]:
@@ -567,42 +812,38 @@ def rehydrate_event_range(*, since, until, dry_run=False, client=None, batch_siz
         report["rows_seen"] += len(rows)
         if dry_run:
             continue
-        pks = [row["event_id"] for row in rows]
-        existing = set(EmailEvent.objects.filter(pk__in=pks).values_list("pk", flat=True))
-        report["skipped_existing"] += len(existing)
-        fresh = [row for row in rows if row["event_id"] not in existing]
-        for index in range(0, len(fresh), batch_size):
-            EmailEvent.objects.bulk_create([
-                EmailEvent(
-                    id=row["event_id"],
-                    campaign_id=row["campaign_id"] or None,
-                    campaign_recipient_id=row["campaign_recipient_id"] or None,
-                    transactional_message_id=row["transactional_message_id"] or None,
-                    contact_id=row["contact_id"] or None,
-                    client_id=row["client_id"] or None,
-                    audience_id=row["audience_id"] or None,
-                    event_type=row["event_type"],
-                    provider_event_id=row["source_event_id"]
-                    if not row["source_event_id"].startswith("relay:") else "",
-                    url=row["url"] or "",
-                    ip=row["ip"] or None,
-                    country=row["country"] or None,
-                    city=row["city"] or None,
-                    metadata=json.loads(row["metadata_json"] or "{}"),
-                )
-                for row in fresh[index:index + batch_size]
-            ], batch_size=batch_size)
+        with_id = [row for row in rows if row["event_id"]]
+        without_id = [row for row in rows if not row["event_id"]]
+        existing_pks = set(EmailEvent.objects.filter(
+            pk__in=[row["event_id"] for row in with_id]).values_list("pk", flat=True)) if with_id else set()
+        existing_sources = set(EmailEvent.objects.filter(
+            provider_event_id__in=[row["source_event_id"] for row in without_id]
+        ).exclude(provider_event_id="").values_list("provider_event_id", flat=True)) if without_id else set()
+        report["skipped_existing"] += len(existing_pks) + len([
+            row for row in without_id if row["source_event_id"] in existing_sources])
+        fresh_with_id = [row for row in with_id if row["event_id"] not in existing_pks]
+        fresh_without_id = [row for row in without_id if row["source_event_id"] not in existing_sources]
+        created = []
+        for index in range(0, len(fresh_with_id), batch_size):
+            chunk = fresh_with_id[index:index + batch_size]
+            events = [build_event(row, row["event_id"])[0] for row in chunk]
+            EmailEvent.objects.bulk_create(events, batch_size=batch_size)
+            created.extend(zip(events, [row["occurred_at"] for row in chunk], strict=True))
+        for index in range(0, len(fresh_without_id), batch_size):
+            chunk = fresh_without_id[index:index + batch_size]
+            events = [build_event(row, None)[0] for row in chunk]
+            EmailEvent.objects.bulk_create(events, batch_size=batch_size)
+            created.extend(zip(events, [row["occurred_at"] for row in chunk], strict=True))
         # Restore original timestamps (auto_now_add overrides bulk_create),
         # one UPDATE per distinct timestamp.
         wanted = {}
-        for row in fresh:
-            occurred = row["occurred_at"]
+        for event, occurred in created:
             if timezone.is_naive(occurred):
                 occurred = timezone.make_aware(occurred, timezone.utc)
-            wanted.setdefault(occurred, []).append(row["event_id"])
+            wanted.setdefault(occurred, []).append(event.pk)
         for occurred, ids in wanted.items():
             EmailEvent.objects.filter(pk__in=ids).update(created_at=occurred)
-        report["inserted"] += len(fresh)
+        report["inserted"] += len(created)
     logger.info("event_rehydrate since=%s until=%s inserted=%d skipped=%d files=%d",
                 since, until, report["inserted"], report["skipped_existing"], len(entries))
     return report

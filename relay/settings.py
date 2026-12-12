@@ -377,7 +377,10 @@ DMARC_READER_ROLE_ARN = os.environ.get("DMARC_READER_ROLE_ARN", "")
 # Parquet (scheduler-owned, daily). Summary tables in Postgres
 # (ContactMonthlyEngagement, ContactEngagementSummary, CampaignLinkStat) keep
 # stats, list-health and suppression working; S3 is the full-fidelity archive.
-RELAY_EVENT_ARCHIVE_ENABLED = bool_env("RELAY_EVENT_ARCHIVE_ENABLED", default=True)
+# The scheduler never deletes without an explicit opt-in: the archive only
+# runs when this is true in the serving environment. Ship default-off; the
+# coordinator enables it after reviewing a prod dry-run.
+RELAY_EVENT_ARCHIVE_ENABLED = bool_env("RELAY_EVENT_ARCHIVE_ENABLED", default=False)
 RELAY_EVENT_ARCHIVE_MAX_AGE_DAYS = int_env("RELAY_EVENT_ARCHIVE_MAX_AGE_DAYS", default=31)
 RELAY_EVENT_ARCHIVE_S3_BUCKET = os.environ.get(
     "RELAY_EVENT_ARCHIVE_S3_BUCKET", "aishippinglabs.com-ses-emails")

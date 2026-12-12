@@ -30,6 +30,7 @@ from mailing.models import (
 from mailing.services import event_archive
 from mailing.services.campaign_link_stats import campaign_link_click_stats
 from mailing.services.event_archive import (
+    backfill_mailchimp_opens,
     encode_event,
     event_source,
     manifest_files_for_range,
@@ -232,6 +233,41 @@ def test_manifest_range_filter():
     assert [entry["key"] for entry in selected] == ["b"]
 
 
+@pytest.fixture
+def opens_file(tmp_path):
+    rows = [
+        {"source": "mailchimp", "source_event_id": "mailchimp:open:aaa",
+         "campaign_id": "mc-one", "list_id": "list-one", "email_id": "member-one",
+         "email_address": "Reader@example.com", "timestamp": "2024-03-05T10:00:00Z",
+         "ip": "1.2.3.4", "occurrence": 1},
+        {"source": "mailchimp", "source_event_id": "mailchimp:open:bbb",
+         "campaign_id": "mc-one", "list_id": "list-one", "email_id": "member-one",
+         "email_address": "Reader@example.com", "timestamp": "2024-03-05T11:00:00Z",
+         "ip": "", "occurrence": 1},
+        {"source": "mailchimp", "source_event_id": "mailchimp:open:ccc",
+         "campaign_id": "mc-one", "list_id": "list-one", "email_id": "member-two",
+         "email_address": "Ghost@example.com", "timestamp": "2024-03-06T10:00:00Z",
+         "ip": "", "occurrence": 1},
+        {"source": "mailchimp", "source_event_id": "mailchimp:open:ddd",
+         "campaign_id": "mc-unknown", "list_id": "list-one", "email_id": "member-one",
+         "email_address": "Reader@example.com", "timestamp": "2024-03-06T10:00:00Z",
+         "ip": "", "occurrence": 1},
+    ]
+    path = tmp_path / "opens.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    return str(path)
+
+
+@pytest.fixture
+def mapped_campaign(scope):
+    return Campaign.objects.create(
+        client=scope["client"], audience=scope["audience"], status=CampaignStatus.SENT,
+        subject="Historical", external_key="mailchimp-us19-mc-one",
+        metadata={"historical_import": True, "provider": "mailchimp",
+                  "mailchimp": {"campaign_id": "mc-one", "datacenter": "us19",
+                                "list_id": "list-one"}})
+
+
 def test_link_stats_union_prefers_live_without_summary(scope):
     make_event(scope, EmailEventType.CLICK, 5, url="https://example.com/fresh")
     stats = campaign_link_click_stats(scope["campaign"])
@@ -257,3 +293,57 @@ def test_health_summary_uses_monthly_engagement(scope):
     assert stats["members"] == 1
     assert stats["opened"] == 1
     assert stats["clicked"] == 1
+
+
+def test_backfill_opens_uploads_and_folds(scope, mapped_campaign, opens_file, fake_s3):
+    report = backfill_mailchimp_opens(opens_path=opens_file, run_id="backfill1")
+    assert report["dry_run"] is False
+    assert report["rows_seen"] == 4
+    assert report["uploaded_rows"] == 4
+    assert report["contacts_matched"] == 2
+    assert report["contacts_unlinked"] == 2  # unknown contact + unmapped campaign
+    assert report["campaigns_unmapped"] == 1
+    assert report["files"] == 2  # one Parquet part per day
+    manifest = json.loads(fake_s3.objects["relay-event-archive/manifest.json"].decode())
+    assert len(manifest["files"]) == 2
+    assert {entry["source"] for entry in manifest["files"]} == {"mailchimp"}
+    month = ContactMonthlyEngagement.objects.get(contact=scope["contact"])
+    assert (month.opens, month.clicks) == (2, 0)
+    assert month.audience == scope["audience"] and month.client == scope["client"]
+    summary = ContactEngagementSummary.objects.get(contact=scope["contact"])
+    assert summary.first_open_at is not None and summary.last_open_at is not None
+    # Unlinked contact + unmapped campaign rows are Parquet-only.
+    assert not ContactEngagementSummary.objects.filter(
+        contact__normalized_email="ghost@example.com").exists()
+
+
+def test_backfill_opens_dry_run_reports_without_writing(scope, mapped_campaign, opens_file, fake_s3):
+    report = backfill_mailchimp_opens(opens_path=opens_file, dry_run=True)
+    assert report["dry_run"] is True
+    assert report["rows_seen"] == 4
+    assert fake_s3.objects == {}
+    assert not ContactMonthlyEngagement.objects.exists()
+
+
+def test_rehydrate_restores_event_id_zero_rows(scope, mapped_campaign, opens_file, fake_s3):
+    backfill_mailchimp_opens(opens_path=opens_file, run_id="backfill1")
+    report = rehydrate_event_range(since=date(2024, 3, 1), until=date(2024, 3, 31))
+    assert report["inserted"] == 4
+    restored = EmailEvent.objects.get(provider_event_id="mailchimp:open:aaa")
+    assert restored.contact == scope["contact"]
+    assert restored.campaign == mapped_campaign
+    assert restored.client == scope["client"]
+    # Second rehydrate skips everything (pks for relay rows, source ids for backfill rows).
+    again = rehydrate_event_range(since=date(2024, 3, 1), until=date(2024, 3, 31))
+    assert again["inserted"] == 0 and again["skipped_existing"] == 4
+
+
+def test_monthly_rollup_accumulates_across_sources(scope):
+    day = (timezone.now() - timedelta(days=40)).date()
+    ContactMonthlyEngagement.objects.create(
+        contact=scope["contact"], audience=scope["audience"], client=scope["client"],
+        year_month=day.strftime("%Y-%m"), opens=5, clicks=0)
+    make_event(scope, EmailEventType.OPEN, 40)
+    rollup_engagement_day(day)
+    month = ContactMonthlyEngagement.objects.get(contact=scope["contact"])
+    assert (month.opens, month.clicks) == (6, 0)
