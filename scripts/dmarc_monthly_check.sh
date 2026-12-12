@@ -173,6 +173,13 @@ LOG_LINE="$(date -Is) status=$STATUS"
 [ -z "$REASON" ] || LOG_LINE="$LOG_LINE reason=$REASON"
 LOG_LINE="$LOG_LINE remote_rc=$CHECK_RC unknown=$UNKNOWN_COUNT ingestion=${INGESTION:-unknown} summary=$SUMMARY_STATUS container=$CONTAINER report=$OUT"
 echo "$LOG_LINE" >> "$LOG_FILE" || exit 2
+# Ops-only alert path (alert audit GAP-11): STATUS!=OK, plus the 3-domain 30d alignment /
+# monitoring-gap check, mail dev@dtcdev.click through incident-gate.sh.
+ALERT_SCRIPT="${DMARC_ALERT_SCRIPT:-/home/alexey/tmp/bin/dmarc-alignment-alert.sh}"
+if [ -x "$ALERT_SCRIPT" ]; then
+  MODE=monthly DMARC_SELECTOR_STATUS="$STATUS" DMARC_SELECTOR_REASON="${REASON:-ok}" "$ALERT_SCRIPT" >> "$LOG_FILE" 2>&1 \
+    || echo "$(date -Is) status=WARN reason=alignment-alert-rc-$?" >> "$LOG_FILE"
+fi
 echo "Report written: $OUT (status=$STATUS)"
 printf '%s\n' "$CHECK"
 exit "$EXIT_CODE"
