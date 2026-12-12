@@ -121,6 +121,11 @@ tag no successful DEV run proved, applies
 [`deploy/coolify/docker-compose.staging.yml`](../deploy/coolify/docker-compose.staging.yml)
 to the prod service through the `production` GitHub environment (required
 reviewer), and verifies `https://relay.datatalks.club/health/ready`.
+The `production` environment requires review by `alexeygrigorev`, does not
+allow admins to bypass the review (`can_admins_bypass: false`), and permits
+the dispatcher to approve their own run (`prevent_self_review: false`;
+single-owner repo — the approval step itself remains mandatory and a dispatch
+never promotes without it). Branch policy limits deploys to `main`.
 The retired `Deploy Relay Development` SSM/health-poll workflow
 (`deploy-development.yml`) was deleted; its health-gate role is absorbed by
 deploy-dev.yml. The Coolify workflows verify their own entry point after
