@@ -34,7 +34,7 @@ Subject: ${tag}$1
 
 $2"
   if [ -n "${AISL_MAIL_CMD:-}" ]; then printf '%s\n' "$msg" | $AISL_MAIL_CMD
-  else printf '%s\n' "$msg" | msmtp -f "$ALERT_FROM" -- "$ALERT_TO"; fi
+  else printf '%s\n' "$msg" | msmtp -a "${ALERT_MSMTP_ACCOUNT:-alerts}" -f "$ALERT_FROM" -- "$ALERT_TO"; fi
 }
 
 collect() {

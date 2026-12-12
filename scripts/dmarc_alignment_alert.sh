@@ -58,7 +58,7 @@ $body"
   if [ -n "${DMARC_MAIL_CMD:-}" ]; then
     printf '%s\n' "$msg" | $DMARC_MAIL_CMD
   else
-    printf '%s\n' "$msg" | msmtp -f "$ALERT_FROM" -- "$ALERT_TO"
+    printf '%s\n' "$msg" | msmtp -a "${ALERT_MSMTP_ACCOUNT:-alerts}" -f "$ALERT_FROM" -- "$ALERT_TO"
   fi
 }
 
