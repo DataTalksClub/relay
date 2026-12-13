@@ -107,10 +107,13 @@ def test_expiry_blocks_restore_at_boundary_and_removes_copy_idempotently(case):
     run("erase", approval=plan["approval"], key=key)
     approval = run("authorize-restore")["approval"]
     assert run("expire")["restrictedCopy"]
+    pending = directory / "restricted.pending"
+    pending.write_bytes(b"interrupted ciphertext")
     clock[0] += timedelta(seconds=60)
     with pytest.raises(CaseError, match="snapshot_expired_or_missing"):
         run("restore", approval=approval, key=key)
     assert not run("expire")["restrictedCopy"]
     assert not run("expire")["restrictedCopy"]
     assert not (directory / "restricted.aesgcm").exists()
+    assert not pending.exists()
     assert run("verify")["verifiedAbsent"]

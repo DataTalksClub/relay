@@ -220,7 +220,7 @@ def run_case(path, request, *, clock=lambda: datetime.now(timezone.utc)):
                     archive.unlink(missing_ok=True)
                     archive.with_suffix(".pending").unlink(missing_ok=True)
                     sync_directory(path)
-                return result | {"restrictedCopy": archive.exists()}
+                return result | {"restrictedCopy": archive.exists() or archive.with_suffix(".pending").exists()}
 
             if action == "erase" and state["phase"] == "prepared":
                 key = key_from(request)
@@ -235,6 +235,8 @@ def run_case(path, request, *, clock=lambda: datetime.now(timezone.utc)):
                         raise CaseError("archive_changed")
                 else:
                     encrypt(archive, key, state, records)
+                if clock() >= datetime.fromisoformat(state["expires"]):
+                    raise CaseError("snapshot_expired_or_missing")
                 delete_records(records, ALIAS)
                 state["phase"] = "erased"
                 if any(counts(read_subject()).values()):
