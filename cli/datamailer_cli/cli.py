@@ -108,7 +108,14 @@ def build_parser() -> argparse.ArgumentParser:
     # --- send -------------------------------------------------------------
     p_send = sub.add_parser("send", help="Send an email. Body may come from --body, --body-file, or stdin.")
     _add_connection_args(p_send)
-    p_send.add_argument("--to", help="Recipient email (defaults to the configured default_to).")
+    p_send.add_argument(
+        "--to",
+        action="append",
+        default=[],
+        metavar="EMAIL",
+        help="Recipient email; repeatable, comma-separated also accepted "
+        "(defaults to the configured default_to).",
+    )
     p_send.add_argument("--subject", "-s", help="Subject line.")
     p_send.add_argument("--body", "-b", help="Message body. If omitted, read from --body-file or stdin.")
     p_send.add_argument("--body-file", dest="body_file", help="Read the body from this file ('-' for stdin).")
@@ -702,12 +709,25 @@ def cmd_configure(args) -> int:
     return 0
 
 
+def split_recipients(values) -> list:
+    """Flatten --to values: repeatable flags, comma/space separated lists."""
+    if isinstance(values, str):
+        values = [values]
+    recipients = []
+    for value in values or []:
+        for token in str(value).replace(",", " ").split():
+            token = token.strip()
+            if token and token not in recipients:
+                recipients.append(token)
+    return recipients
+
+
 def cmd_send(args) -> int:
     settings = config.resolve(args)
     client = DatamailerClient(settings.base_url, settings.api_key)
 
-    recipient = args.to or settings.default_to
-    if not recipient:
+    recipients = split_recipients(args.to) or split_recipients(settings.default_to)
+    if not recipients:
         raise ApiError("No recipient. Pass --to or set a default with `relay configure --default-to`.")
     if not args.subject:
         raise ApiError("Missing --subject.")
@@ -717,42 +737,50 @@ def cmd_send(args) -> int:
         raise ApiError("Empty body. Pass --body, --body-file, or pipe text on stdin.")
 
     template_key, template = template_for(args.html)
-    payload = {
-        "email": recipient,
-        "template_key": template_key,
-        "context": {"subject": args.subject, "body": body},
-    }
     attachments = _read_attachments(getattr(args, "attachments", []) or [])
-    if attachments:
-        payload["message_parts"] = attachments
-    if getattr(args, "dry_run", False):
-        payload["dry_run"] = True
     from_sender = args.from_ or settings.default_from
-    if from_sender:
-        payload["from_email"] = from_sender
-    if args.idempotency_key:
-        payload["idempotency_key"] = args.idempotency_key
+    dry_run = getattr(args, "dry_run", False)
 
-    try:
-        result = client.send(payload)
-    except ApiError as exc:
-        if not exc.is_template_not_found or getattr(args, "dry_run", False):
-            raise
-        # First use against this deployment: provision the generic template, then retry once.
-        client.upsert_template(template_key, template)
-        result = client.send(payload)
+    results = []
+    for recipient in recipients:
+        payload = {
+            "email": recipient,
+            "template_key": template_key,
+            "context": {"subject": args.subject, "body": body},
+        }
+        if attachments:
+            payload["message_parts"] = attachments
+        if dry_run:
+            payload["dry_run"] = True
+        if from_sender:
+            payload["from_email"] = from_sender
+        if args.idempotency_key:
+            payload["idempotency_key"] = (
+                args.idempotency_key if len(recipients) == 1 else f"{args.idempotency_key}:{recipient}"
+            )
+
+        try:
+            result = client.send(payload)
+        except ApiError as exc:
+            if not exc.is_template_not_found or dry_run:
+                raise
+            # First use against this deployment: provision the generic template, then retry once.
+            client.upsert_template(template_key, template)
+            result = client.send(payload)
+        results.append((recipient, result))
 
     if args.json:
-        print(json.dumps(result, indent=2))
+        print(json.dumps([result for _, result in results] if len(results) > 1 else results[0], indent=2))
         return 0
 
-    message = result.get("message", {}) if isinstance(result, dict) else {}
-    action = "Dry run for" if getattr(args, "dry_run", False) else "Sent to"
-    print(f"{action} {message.get('email', recipient)}")
-    print(f"  message id: {message.get('id')}")
-    print(f"  status:     {message.get('status')}")
-    if result.get("idempotent_replay"):
-        print("  (idempotent replay of an earlier send)")
+    action = "Dry run for" if dry_run else "Sent to"
+    for recipient, result in results:
+        message = result.get("message", {}) if isinstance(result, dict) else {}
+        print(f"{action} {message.get('email', recipient)}")
+        print(f"  message id: {message.get('id')}")
+        print(f"  status:     {message.get('status')}")
+        if result.get("idempotent_replay"):
+            print("  (idempotent replay of an earlier send)")
     return 0
 
 

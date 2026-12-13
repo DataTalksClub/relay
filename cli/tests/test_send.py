@@ -127,6 +127,65 @@ def test_send_rejects_oversized_attachment(server, tmp_path):
         cli.cmd_send(_send_args(attachments=[str(big)]))
 
 
+def _ok_payload(payload, next_id):
+    return 202, {"message": {"id": next_id[0], "email": payload["email"], "status": "queued"}}
+
+
+def test_send_multiple_recipients(server):
+    ids = iter([11, 12])
+    server.route(
+        "POST",
+        "/api/transactional/send",
+        lambda payload: _ok_payload(payload, [next(ids)]),
+    )
+    assert cli.cmd_send(_send_args(to=["a@example.com", "b@example.com"])) == 0
+    assert [call[2]["email"] for call in server.calls] == [
+        "a@example.com",
+        "b@example.com",
+    ]
+
+
+def test_send_splits_comma_separated_recipients(server):
+    server.route(
+        "POST",
+        "/api/transactional/send",
+        lambda payload: (202, {"message": {"id": 1, "email": payload["email"], "status": "queued"}}),
+    )
+    cli.cmd_send(_send_args(to=["a@example.com,b@example.com b@example.com"]))
+    assert [call[2]["email"] for call in server.calls] == [
+        "a@example.com",
+        "b@example.com",
+    ]
+
+
+def test_send_scopes_idempotency_key_per_recipient(server):
+    server.route(
+        "POST",
+        "/api/transactional/send",
+        lambda payload: (202, {"message": {"id": 1, "email": payload["email"], "status": "queued"}}),
+    )
+    cli.cmd_send(
+        _send_args(
+            to=["a@example.com", "b@example.com"],
+            idempotency_key="batch-1",
+        )
+    )
+    assert [call[2]["idempotency_key"] for call in server.calls] == [
+        "batch-1:a@example.com",
+        "batch-1:b@example.com",
+    ]
+
+
+def test_send_keeps_idempotency_key_for_single_recipient(server):
+    server.route(
+        "POST",
+        "/api/transactional/send",
+        lambda payload: (202, {"message": {"id": 1, "email": payload["email"], "status": "queued"}}),
+    )
+    cli.cmd_send(_send_args(to=["a@example.com"], idempotency_key="only-1"))
+    assert [call[2]["idempotency_key"] for call in server.calls] == ["only-1"]
+
+
 @pytest.mark.parametrize("size", [273 * 1024, 1_000_000])
 def test_send_report_sized_attachment_dry_run(server, tmp_path, size, capsys):
     report = tmp_path / "synthetic.csv"
