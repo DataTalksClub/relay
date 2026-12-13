@@ -14,6 +14,12 @@ def _run_settings(extra_env, code):
         "SECRET_KEY": "settings-test-key",
         "DATABASE_URL": "postgresql://relay:test@127.0.0.1/relay",
         "PUBLIC_BASE_URL": "http://localhost:8000",
+        # Shared login is the only way in when DEBUG=False, so a settings
+        # import without these stops the process by design.
+        "AUTH_BASE_URL": "https://auth.example.test",
+        "AUTH_CLIENT_ID": "settings-test-client",
+        "AUTH_CALLBACK_URL": "https://relay.example.test/auth/callback",
+        "AUTH_ISSUER": "https://issuer.example.test/pool",
         **extra_env,
     }
     return subprocess.run(

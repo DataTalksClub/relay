@@ -161,6 +161,15 @@ RELAY_BOOTSTRAP_API_KEY=relay_${api_public_id}_${api_secret}
 TASKDECK_STATUS_TOKEN=${status_token}
 RELAY_REQUIRE_TASK_ROLES=True
 RELAY_WORKER_STATUS_SYSTEMD_ENABLED=False
+# Shared Cognito login for this sandbox host. Relay refuses to start with
+# DEBUG=False and these unset, because guessing them is how a deployment ends up
+# sending its operators to another host's callback. They are host identity, not
+# secrets: the same sandbox pool and public client the authorize URL shows.
+AUTH_BASE_URL=https://auth.dtcdev.click
+AUTH_CLIENT_ID=41gcnc18qjtq61rsag9iqoepmk
+AUTH_CALLBACK_URL=https://relay.dtcdev.click/auth/callback
+AUTH_LOGOUT_URL=https://relay.dtcdev.click/
+AUTH_ISSUER=https://cognito-idp.us-east-1.amazonaws.com/us-east-1_H7nJu52Bs
 ENV
   elif [[ "$environment" == development ]]; then
     # Development mirrors the production secret pattern: the Django secret
@@ -228,6 +237,13 @@ if [[ "$environment" == sandbox ]]; then
   set_runtime_value AWS_SES_CONFIGURATION_SET datamailer-sandbox
   set_runtime_value RELAY_PUBLIC_LISTS 'pocketshell org=pocketshell client=pocketshell audience=pocketshell category=newsletter template=confirm-signup confirm_base=https://pocketshell.io/'
   set_runtime_value RELAY_PUBLIC_SUBSCRIBE_ORIGINS 'https://pocketshell.io,https://www.pocketshell.io,http://localhost:4000,http://127.0.0.1:4000'
+  # Shared Cognito login for this sandbox host. Relay refuses to start with
+  # DEBUG=False and these unset, so an existing runtime.env gets them here.
+  set_runtime_value AUTH_BASE_URL https://auth.dtcdev.click
+  set_runtime_value AUTH_CLIENT_ID 41gcnc18qjtq61rsag9iqoepmk
+  set_runtime_value AUTH_CALLBACK_URL https://relay.dtcdev.click/auth/callback
+  set_runtime_value AUTH_LOGOUT_URL https://relay.dtcdev.click/
+  set_runtime_value AUTH_ISSUER https://cognito-idp.us-east-1.amazonaws.com/us-east-1_H7nJu52Bs
 elif [[ "$environment" == development ]]; then
   # The DTC website calls the private in-VPC API at RELAY_INTERNAL_URL from
   # infrastructure.env (aws-infra main/dev website_service.tf), so Django

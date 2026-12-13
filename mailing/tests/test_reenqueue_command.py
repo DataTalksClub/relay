@@ -25,6 +25,12 @@ ENQUEUE = (
 def test_command_loads_in_fresh_django_process():
     environment = os.environ.copy()
     environment["SECRET_KEY"] = "test-secret-key"
+    # A fresh `manage.py` process runs with DEBUG=False, so shared-login
+    # settings must be present or the import stops the process by design.
+    environment.setdefault("AUTH_BASE_URL", "https://auth.example.test")
+    environment.setdefault("AUTH_CLIENT_ID", "fresh-process-test-client")
+    environment.setdefault("AUTH_CALLBACK_URL", "https://relay.example.test/auth/callback")
+    environment.setdefault("AUTH_ISSUER", "https://issuer.example.test/pool")
     result = subprocess.run(
         [sys.executable, "manage.py", "help", "reenqueue_queued_transactional"],
         cwd=Path(__file__).resolve().parents[2],

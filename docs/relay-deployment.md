@@ -242,6 +242,23 @@ Relay runs at `https://relay.dtcdev.click` in AWS sandbox account
 `817685572750` in `eu-west-1`, and we keep its Terraform in
 `DataTalksClub/aws-infra/sandbox/relay`.
 
+## Operator sign-in
+
+Shared Cognito login is the only way into `/admin/` and the operator UI. There
+is no local password form and no address allowlist on a deployed host: every
+operator arrives through the identity provider, and the callback creates the
+Django user without a usable password. If the identity provider is unreachable,
+recovery is a shell on the host, not a login page.
+
+Each deployment therefore has to name its own pool and hostname. The host
+environment must set `AUTH_BASE_URL`, `AUTH_CLIENT_ID`, `AUTH_CALLBACK_URL`
+and `AUTH_ISSUER`; Django refuses to start with `DEBUG=False` and any of them
+missing. `AUTH_CALLBACK_URL` is `https://<this host>/auth/callback` and the
+user pool client must list it as an allowed redirect URI, or sign-in stops at
+the provider. `AUTH_LOGOUT_URL` and `AUTH_JWKS_URL` are optional. On Coolify
+(dev/prod) these live in the service environment, not in this repo; the legacy
+sandbox EC2 path below writes them into `/etc/relay/runtime.env` instead.
+
 ## Release checks
 
 The GitHub Actions workflow deploys a commit only after lint, migrations,
