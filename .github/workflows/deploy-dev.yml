@@ -270,6 +270,22 @@ jobs:
           PUBLIC_READY_URL: https://dev.relay.datatalks.club/health/ready
         run: bash scripts/run_runtime_verify.sh
 
+      - name: Log in to read the deployed image
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify the privacy adapter from the deployed image
+        env:
+          IMAGE_DIGEST: ${{ needs.build-and-push.outputs.image_digest }}
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+            --env DEBUG=1 --entrypoint python "${REGISTRY}/${IMAGE_NAME}@${IMAGE_DIGEST}" \
+            /app/manage.py privacy_adapter --synthetic-check
+
       - name: Record the release proven in dev
         # deploy-prod.yml promotes exactly one of these records: the image tag
         # plus the source SHA of the dev run that proved it. A record whose
