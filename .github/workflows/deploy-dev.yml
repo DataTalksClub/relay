@@ -36,6 +36,12 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     env:
       SECRET_KEY: django-insecure-ci-only-not-for-deployment
+      # Shared login is the only way in when DEBUG=False, so these must be
+      # present for manage.py to import settings. CI-only placeholders.
+      AUTH_BASE_URL: https://auth.example.test
+      AUTH_CLIENT_ID: ci-only-not-for-deployment
+      AUTH_CALLBACK_URL: https://relay.example.test/auth/callback
+      AUTH_ISSUER: https://issuer.example.test/pool
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
