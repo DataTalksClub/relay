@@ -39,6 +39,7 @@ from mailing.services.event_archive import (
     load_manifest,
     manifest_files_for_range,
     pending_rollup_days,
+    reconcile_engagement_summaries,
     rehydrate_event_range,
     rollup_engagement_day,
     rollup_finished_engagement_days,
@@ -455,3 +456,32 @@ def test_rollup_finished_engagement_days_pulses_heartbeat_per_day(scope):
     )
     expected = 2 if day_one.month == day_two.month else 1
     assert monthly.opens == expected
+
+
+def test_reconcile_sets_absolute_values_idempotently(scope, mapped_campaign, opens_file):
+    # Simulate partial/corrupt state: wrong values plus an unrelated row.
+    ContactMonthlyEngagement.objects.create(
+        contact=scope["contact"], audience=scope["audience"], client=scope["client"],
+        year_month="2024-03", opens=999, clicks=888)
+    report = reconcile_engagement_summaries(opens_paths=[opens_file])
+    assert report["dry_run"] is False
+    month = ContactMonthlyEngagement.objects.get(
+        contact=scope["contact"], audience=scope["audience"], client=scope["client"],
+        year_month="2024-03")
+    # 2 attributed w1 opens in 2024-03, no clicks, no PG events that month.
+    assert (month.opens, month.clicks) == (2, 0)
+    summary = ContactEngagementSummary.objects.get(contact=scope["contact"])
+    assert summary.first_open_at is not None and summary.last_open_at is not None
+    # Second run: everything already exact.
+    again = reconcile_engagement_summaries(opens_paths=[opens_file])
+    assert again["monthly_updated"] == 0 and again["monthly_created"] == 0
+    assert again["extremes_updated"] == 0 and again["extremes_created"] == 0
+
+
+def test_reconcile_dry_run_diffs_without_writing(scope, mapped_campaign, opens_file, fake_s3):
+    report = reconcile_engagement_summaries(opens_paths=[opens_file], dry_run=True)
+    assert report["dry_run"] is True
+    assert report["monthly_created"] > 0
+    assert not ContactMonthlyEngagement.objects.exists()
+    assert not ContactEngagementSummary.objects.exists()
+    assert fake_s3.objects == {}

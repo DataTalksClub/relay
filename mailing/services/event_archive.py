@@ -29,8 +29,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from botocore.exceptions import ClientError
 from django.conf import settings
-from django.db import transaction
-from django.db.models import Q
+from django.db import connection, transaction
+from django.db.models import Count, Max, Min, Q
+from django.db.models.functions import TruncMonth
 from django.utils import timezone
 
 from mailing.aws import aws_client
@@ -497,6 +498,30 @@ EXTREME_FIELDS = (
 )
 
 
+def fetch_monthly_existing(keys):
+    """Existing monthly rows for (contact, audience, client, year_month) keys.
+
+    Backend-agnostic (no row-value IN): one ORM query per 2000 contacts over
+    the key months, then exact-match in Python. Returns {(...): (id, opens, clicks)}.
+    """
+    keys_set = set(keys)
+    if not keys_set:
+        return {}
+    months = sorted({key[3] for key in keys_set})
+    contacts = sorted({key[0] for key in keys_set})
+    found = {}
+    for index in range(0, len(contacts), 2000):
+        chunk = contacts[index:index + 2000]
+        for row in ContactMonthlyEngagement.objects.filter(
+                contact_id__in=chunk, year_month__in=months).values(
+                "id", "contact_id", "audience_id", "client_id", "year_month",
+                "opens", "clicks").iterator(chunk_size=2000):
+            key = (row["contact_id"], row["audience_id"], row["client_id"], row["year_month"])
+            if key in keys_set:
+                found[key] = (row["id"], row["opens"], row["clicks"])
+    return found
+
+
 def _bulk_add_monthly_engagement(items):
     """Add per-(contact, audience, client, month) open/click counts in bulk.
 
@@ -504,26 +529,12 @@ def _bulk_add_monthly_engagement(items):
     year_month, opens, clicks)``. Both the Mailchimp-opens backfill and the
     daily rollup use this additive path on disjoint sources.
     """
-    from django.db import connection  # noqa: PLC0415 - heavy import only on demand
-
     items = [item for item in items if item[4] or item[5]]
     if not items:
         return
-    existing = {}
-    with connection.cursor() as cursor:
-        for index in range(0, len(items), 500):
-            chunk = items[index:index + 500]
-            params = []
-            for contact_id, audience_id, client_id, year_month, _, _ in chunk:
-                params += [contact_id, audience_id, client_id, year_month]
-            placeholders = ",".join(["(%s,%s,%s,%s)"] * len(chunk))
-            cursor.execute(
-                "SELECT id, contact_id, audience_id, client_id, year_month, opens, clicks"
-                " FROM contact_monthly_engagement"
-                f" WHERE (contact_id, audience_id, client_id, year_month) IN ({placeholders})",
-                params)
-            for row in cursor.fetchall():
-                existing[(row[1], row[2], row[3], row[4])] = (row[0], row[5], row[6])
+    existing = fetch_monthly_existing(
+        [(contact_id, audience_id, client_id, year_month)
+         for contact_id, audience_id, client_id, year_month, _, _ in items])
     to_update, to_create = [], []
     for contact_id, audience_id, client_id, year_month, opens, clicks in items:
         key = (contact_id, audience_id, client_id, year_month)
@@ -613,15 +624,17 @@ def mailchimp_campaign_map():
     return mapping
 
 
-def backfill_mailchimp_opens(*, opens_path, dry_run=False, client=None, run_id=None):
+def backfill_mailchimp_opens(*, opens_path, dry_run=False, client=None, run_id=None,
+                              upload_only=False):
     """Write a normalized opens.jsonl archive into the Parquet dataset.
 
-    Opens never enter Postgres (Parquet-only, per the analytics plan); this
-    folds them into ContactMonthlyEngagement/ContactEngagementSummary for
-    matched contacts (additive, same convention as the daily rollup) and
-    uploads one Parquet part per day. Manual one-off: run once per archive
-    file. Returns a report dict; dry-run streams the file and reports
-    rows/days/contacts without uploading or writing summaries.
+    Opens never enter Postgres (Parquet-only, per the analytics plan). Unless
+    ``upload_only`` is set, matched contacts also fold into
+    ContactMonthlyEngagement/ContactEngagementSummary (additive, same
+    convention as the daily rollup). Manual one-off: run once per archive
+    file. Use ``reconcile_engagement_summaries`` (absolute values) to repair
+    any partially folded state instead of re-running the fold. Returns a
+    report dict; dry-run streams the file and reports without uploading.
     """
     from mailing.models import Contact  # noqa: PLC0415 - avoid import cycle at load
 
@@ -629,7 +642,7 @@ def backfill_mailchimp_opens(*, opens_path, dry_run=False, client=None, run_id=N
     if client is None and not dry_run:
         client = archive_s3_client()
     manifest = load_manifest(client) if not dry_run else {"version": MANIFEST_VERSION, "files": []}
-    campaign_map = {} if dry_run else mailchimp_campaign_map()
+    campaign_map = mailchimp_campaign_map()
     counts = {"rows_seen": 0, "uploaded": 0, "bytes": 0, "files": 0,
               "contacts_matched": 0, "contacts_unlinked": 0, "campaigns_mapped": 0,
               "campaigns_unmapped": 0}
@@ -669,8 +682,9 @@ def backfill_mailchimp_opens(*, opens_path, dry_run=False, client=None, run_id=N
             counts["uploaded"] += sum(entry["rows"] for entry in uploaded)
             counts["bytes"] += batch_bytes
             counts["files"] += len(uploaded)
-            bulk_add_monthly_opens(monthly)
-            bulk_merge_open_extremes(extremes)
+            if not upload_only:
+                bulk_add_monthly_opens(monthly)
+                bulk_merge_open_extremes(extremes)
         else:
             counts["uploaded"] += sum(len(rows) for rows in groups.values())
 
@@ -714,6 +728,186 @@ def backfill_mailchimp_opens(*, opens_path, dry_run=False, client=None, run_id=N
             "contacts_unlinked": counts["contacts_unlinked"],
             "campaigns_mapped": counts["campaigns_mapped"],
             "campaigns_unmapped": counts["campaigns_unmapped"]}
+
+
+# ---------------------------------------------------------------------------
+# Reconcile: absolute monthly/extremes from PG events + opens files
+# ---------------------------------------------------------------------------
+
+def reconcile_engagement_summaries(*, opens_paths, dry_run=False):
+    """Set engagement summaries to absolute recomputed values (bulk).
+
+    Expected monthly opens/clicks = PG-event GROUP BYs + opens-file folds;
+    extremes = PG min/max merged with opens-file min/max. Absolute upsert
+    (not additive), so rerunning yields identical values: this is the repair
+    path for any partially folded state -- never re-run an additive fold to
+    fix a partial fold. Returns a report; dry-run only diffs and reports.
+    """
+    from mailing.models import Contact  # noqa: PLC0415 - avoid import cycle at load
+
+    campaign_map = mailchimp_campaign_map()
+    # Contact map over all opens files (one batched resolve).
+    emails = set()
+    for path in opens_paths:
+        with open(path, encoding="utf-8") as stream:
+            for line in stream:
+                email = (json.loads(line).get("email_address") or "").strip().casefold()
+                if email:
+                    emails.add(email)
+    contact_map = {}
+    emails = sorted(emails)
+    for index in range(0, len(emails), 5000):
+        chunk = emails[index:index + 5000]
+        contact_map.update(Contact.objects.filter(
+            normalized_email__in=chunk).values_list("normalized_email", "id"))
+
+    expected_monthly, expected_extremes = {}, {}
+    files_rows = 0
+    for path in opens_paths:
+        with open(path, encoding="utf-8") as stream:
+            for line in stream:
+                row = json.loads(line)
+                files_rows += 1
+                info = campaign_map.get((row["campaign_id"], row["list_id"]))
+                if info is None:
+                    continue
+                email = (row.get("email_address") or "").strip().casefold()
+                contact_id = contact_map.get(email, 0) if email else 0
+                if not contact_id:
+                    continue
+                occurred = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
+                if timezone.is_naive(occurred):
+                    occurred = timezone.make_aware(occurred, timezone.utc)
+                key = ((contact_id, info[2], info[1]),
+                       f"{occurred.year:04d}-{occurred.month:02d}")
+                slot = expected_monthly.setdefault(key, [0, 0])
+                slot[0] += 1
+                slot2 = expected_extremes.setdefault(contact_id, {})
+                slot2["first_open_at"] = min(slot2.get("first_open_at") or occurred, occurred)
+                slot2["last_open_at"] = max(slot2.get("last_open_at") or occurred, occurred)
+
+    # PG side, streamed in chunks to bound memory (ORM: same SQL on PG/SQLite).
+    pg_scope = EmailEvent.objects.filter(
+        contact__isnull=False, audience__isnull=False, client__isnull=False,
+        event_type__in=ROLLUP_TYPES)
+    for row in pg_scope.order_by().values(
+            "contact_id", "audience_id", "client_id", month=TruncMonth("created_at")
+    ).annotate(
+        opens=Count("pk", filter=Q(event_type=EmailEventType.OPEN)),
+        clicks=Count("pk", filter=Q(event_type=EmailEventType.CLICK)),
+    ).iterator(chunk_size=5000):
+        year_month = row["month"].strftime("%Y-%m")
+        key = ((row["contact_id"], row["audience_id"], row["client_id"]), year_month)
+        slot = expected_monthly.setdefault(key, [0, 0])
+        slot[0] += row["opens"] or 0
+        slot[1] += row["clicks"] or 0
+    for row in EmailEvent.objects.filter(
+            contact__isnull=False, event_type__in=ROLLUP_TYPES,
+    ).order_by().values("contact_id").annotate(
+        first_open=Min("created_at", filter=Q(event_type=EmailEventType.OPEN)),
+        last_open=Max("created_at", filter=Q(event_type=EmailEventType.OPEN)),
+        first_click=Min("created_at", filter=Q(event_type=EmailEventType.CLICK)),
+        last_click=Max("created_at", filter=Q(event_type=EmailEventType.CLICK)),
+        last_bounce=Max("created_at", filter=Q(event_type=EmailEventType.BOUNCE)),
+        last_complaint=Max("created_at", filter=Q(event_type=EmailEventType.COMPLAINT)),
+        last_unsubscribe=Max("created_at", filter=Q(event_type=EmailEventType.UNSUBSCRIBE)),
+    ).iterator(chunk_size=5000):
+        slot = expected_extremes.setdefault(row["contact_id"], {})
+        for field, value, is_first in (
+                ("first_open_at", row["first_open"], True),
+                ("last_open_at", row["last_open"], False),
+                ("first_click_at", row["first_click"], True),
+                ("last_click_at", row["last_click"], False),
+                ("last_bounce_at", row["last_bounce"], False),
+                ("last_complaint_at", row["last_complaint"], False),
+                ("last_unsubscribe_at", row["last_unsubscribe"], False)):
+            if value is None:
+                continue
+            current = slot.get(field)
+            if current is None or (value < current if is_first else value > current):
+                slot[field] = value
+    report = {"dry_run": dry_run, "file_rows": files_rows,
+              "expected_monthly_keys": len(expected_monthly),
+              "expected_contacts": len(expected_extremes),
+              "monthly_updated": 0, "monthly_created": 0, "monthly_unchanged": 0,
+              "extremes_updated": 0, "extremes_created": 0, "extremes_unchanged": 0,
+              "diff_sample": []}
+    items = list(expected_monthly.items())
+    for index in range(0, len(items), 1000):
+        chunk = items[index:index + 1000]
+        current = fetch_monthly_existing([(*scope, year_month) for (scope, year_month), _ in chunk])
+        to_update, to_create = [], []
+        for (scope, year_month), (opens, clicks) in chunk:
+            key = (*scope, year_month)
+            if key in current:
+                row_id, cur_opens, cur_clicks = current[key]
+                if (cur_opens, cur_clicks) == (opens, clicks):
+                    report["monthly_unchanged"] += 1
+                    continue
+                to_update.append(ContactMonthlyEngagement(
+                    id=row_id, contact_id=scope[0], audience_id=scope[1], client_id=scope[2],
+                    year_month=year_month, opens=opens, clicks=clicks))
+                report["monthly_updated"] += 1
+            else:
+                to_create.append(ContactMonthlyEngagement(
+                    contact_id=scope[0], audience_id=scope[1], client_id=scope[2],
+                    year_month=year_month, opens=opens, clicks=clicks))
+                report["monthly_created"] += 1
+        if dry_run:
+            continue
+        if not dry_run:
+            if to_update:
+                ContactMonthlyEngagement.objects.bulk_update(to_update, ["opens", "clicks"])
+            if to_create:
+                ContactMonthlyEngagement.objects.bulk_create(to_create, batch_size=1000)
+    if dry_run:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM contact_monthly_engagement")
+            report["monthly_rows_in_db"] = cursor.fetchone()[0]
+            cursor.execute("SELECT count(*) FROM contact_engagement_summary")
+            report["summaries_in_db"] = cursor.fetchone()[0]
+    contact_ids = list(expected_extremes)
+    for index in range(0, len(contact_ids), 1000):
+        chunk_ids = contact_ids[index:index + 1000]
+        existing = ContactEngagementSummary.objects.filter(
+            contact_id__in=chunk_ids).in_bulk(field_name="contact_id")
+        to_update, to_create = [], []
+        for contact_id in chunk_ids:
+            slot = expected_extremes[contact_id]
+            summary = existing.get(contact_id)
+            if summary is None:
+                to_create.append(ContactEngagementSummary(
+                    contact_id=contact_id,
+                    first_open_at=slot.get("first_open_at"),
+                    last_open_at=slot.get("last_open_at"),
+                    first_click_at=slot.get("first_click_at"),
+                    last_click_at=slot.get("last_click_at"),
+                    last_bounce_at=slot.get("last_bounce_at"),
+                    last_complaint_at=slot.get("last_complaint_at"),
+                    last_unsubscribe_at=slot.get("last_unsubscribe_at")))
+                report["extremes_created"] += 1
+                continue
+            changed = False
+            for field in ("first_open_at", "last_open_at", "first_click_at", "last_click_at",
+                          "last_bounce_at", "last_complaint_at", "last_unsubscribe_at"):
+                if slot.get(field) != getattr(summary, field):
+                    setattr(summary, field, slot.get(field))
+                    changed = True
+            if changed:
+                summary.updated_at = timezone.now()
+                to_update.append(summary)
+                report["extremes_updated"] += 1
+            else:
+                report["extremes_unchanged"] += 1
+        if not dry_run:
+            if to_update:
+                ContactEngagementSummary.objects.bulk_update(
+                    to_update, ["first_open_at", "last_open_at", "first_click_at", "last_click_at",
+                                "last_bounce_at", "last_complaint_at", "last_unsubscribe_at",
+                                "updated_at"])
+            if to_create:
+                ContactEngagementSummary.objects.bulk_create(to_create, batch_size=1000)
+    return report
 
 
 # ---------------------------------------------------------------------------
