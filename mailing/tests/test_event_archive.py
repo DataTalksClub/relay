@@ -3,7 +3,7 @@
 import hashlib
 import io
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 from botocore.exceptions import ClientError
@@ -421,3 +421,37 @@ def test_bulk_merge_open_extremes_chunks_large_batches(scope, db):
     assert len(update_queries) == 3
     assert ContactEngagementSummary.objects.filter(
         first_open_at__lt=now, contact_id__in=ids).count() == 1200
+
+
+def test_rollup_finished_engagement_days_pulses_heartbeat_per_day(scope):
+    now = timezone.now()
+    day_one = (now - timedelta(days=3)).date()
+    day_two = (now - timedelta(days=2)).date()
+    for day in (day_one, day_two):
+        ts = timezone.make_aware(datetime.combine(day, datetime.min.time())) + timedelta(hours=12)
+        ev = EmailEvent.objects.create(
+            contact=scope["contact"],
+            client=scope["client"],
+            audience=scope["audience"],
+            campaign=scope["campaign"],
+            event_type=EmailEventType.OPEN,
+        )
+        EmailEvent.objects.filter(pk=ev.pk).update(created_at=ts)
+
+    pulses = []
+    days_done, events_folded = event_archive.rollup_finished_engagement_days(
+        today=now.date(),
+        heartbeat=lambda: pulses.append(1),
+    )
+
+    assert days_done == 3
+    assert events_folded == 2
+    assert len(pulses) == 3
+    monthly = ContactMonthlyEngagement.objects.get(
+        contact=scope["contact"],
+        audience=scope["audience"],
+        client=scope["client"],
+        year_month=f"{day_one.year:04d}-{day_one.month:02d}",
+    )
+    expected = 2 if day_one.month == day_two.month else 1
+    assert monthly.opens == expected

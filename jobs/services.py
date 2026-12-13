@@ -67,7 +67,7 @@ _ROLLUP_LAST_RUN_DATE = None
 _ARCHIVE_LAST_RUN_DATE = None
 
 
-def rollup_engagement_summaries(*, today=None):
+def rollup_engagement_summaries(*, today=None, heartbeat=None):
     """Fold complete event days into the engagement summaries, at most daily.
 
     Returns (days_done, events_folded). Never raises: a hygiene sweep must
@@ -79,13 +79,13 @@ def rollup_engagement_summaries(*, today=None):
         return 0, 0
     _ROLLUP_LAST_RUN_DATE = day
     try:
-        return rollup_finished_engagement_days(today=day)
+        return rollup_finished_engagement_days(today=day, heartbeat=heartbeat)
     except Exception:
         logger.exception("engagement rollup failed; retrying next UTC day")
         return 0, 0
 
 
-def archive_old_email_events(*, today=None):
+def archive_old_email_events(*, today=None, heartbeat=None):
     """Move eligible raw events to S3 Parquet, at most daily.
 
     Eligible = older than RELAY_EVENT_ARCHIVE_MAX_AGE_DAYS and on a rolled-up
@@ -100,7 +100,7 @@ def archive_old_email_events(*, today=None):
     if not settings.RELAY_EVENT_ARCHIVE_ENABLED:
         return {"deleted_rows": 0, "disabled": True}
     try:
-        return run_event_archive(today=day)
+        return run_event_archive(today=day, heartbeat=heartbeat)
     except Exception:
         logger.exception("event archive failed; retrying next UTC day")
         return {"deleted_rows": 0, "failed": True}
@@ -536,3 +536,12 @@ def record_scheduler_heartbeat(
         recovered_jobs=F("recovered_jobs") + recovered_jobs,
         campaigns_dispatched=F("campaigns_dispatched") + campaigns_dispatched,
     )
+
+
+def touch_scheduler_heartbeat():
+    """Refresh ticked_at during long daily sweeps without altering pass totals."""
+    updated = SchedulerHeartbeat.objects.filter(pk=SCHEDULER_HEARTBEAT_ID).update(
+        ticked_at=timezone.now()
+    )
+    if not updated:
+        record_scheduler_heartbeat()

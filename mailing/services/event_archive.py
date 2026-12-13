@@ -402,35 +402,13 @@ def rollup_engagement_day(day):
             link_identities.setdefault((campaign_id, url), set()).add(
                 identity or f"row:{campaign_id}:{url}:{total}")
 
-    for (contact_id, audience_id, client_id), (opens, clicks) in monthly_counts.items():
-        if not (opens or clicks):
-            continue
-        stat, _ = ContactMonthlyEngagement.objects.get_or_create(
-            contact_id=contact_id, audience_id=audience_id, client_id=client_id,
-            year_month=year_month, defaults={"opens": 0, "clicks": 0})
-        # Accumulate (+=): the Mailchimp-opens backfill and this rollup each
-        # fold disjoint sources for the same day exactly once (ledger-gated
-        # here, one-off there).
-        if opens or clicks:
-            stat.opens += opens
-            stat.clicks += clicks
-            stat.save(update_fields=["opens", "clicks"])
-    for contact_id, slot in extremes.items():
-        summary, _ = ContactEngagementSummary.objects.get_or_create(contact_id=contact_id)
-        updates = {}
-        for field, value in slot.items():
-            if value is None:
-                continue
-            current = getattr(summary, field)
-            if field.startswith("first_"):
-                if current is None or value < current:
-                    updates[field] = value
-            elif current is None or value > current:
-                updates[field] = value
-        if updates:
-            for field, value in updates.items():
-                setattr(summary, field, value)
-            summary.save(update_fields=[*updates, "updated_at"])
+    monthly_items = [
+        (contact_id, audience_id, client_id, year_month, opens, clicks)
+        for (contact_id, audience_id, client_id), (opens, clicks) in monthly_counts.items()
+        if opens or clicks
+    ]
+    _bulk_add_monthly_engagement(monthly_items)
+    bulk_merge_engagement_extremes(extremes)
     for (campaign_id, url), count in link_totals.items():
         stat, _ = CampaignLinkStat.objects.get_or_create(campaign_id=campaign_id, url=url)
         # Totals accumulate exactly; uniques sum day-uniques (documented
@@ -443,7 +421,7 @@ def rollup_engagement_day(day):
     return {"day": str(day), "events": total}
 
 
-def rollup_finished_engagement_days(*, today=None, max_days=None):
+def rollup_finished_engagement_days(*, today=None, max_days=None, heartbeat=None):
     """Roll up to max_days pending days, oldest first.
 
     Returns (days_done, events_folded). Never raises: a hygiene sweep must
@@ -457,6 +435,8 @@ def rollup_finished_engagement_days(*, today=None, max_days=None):
             result = rollup_engagement_day(day)
             done += 1
             folded += result["events"]
+            if heartbeat is not None:
+                heartbeat()
     except Exception:
         logger.exception("engagement rollup failed; retrying next pass")
     return done, folded
@@ -506,16 +486,27 @@ def encode_mailchimp_open(row, campaign_info, contact_id):
     }
 
 
-def bulk_add_monthly_opens(monthly):
-    """Add per-(contact, audience, client, month) open counts in bulk.
+EXTREME_FIELDS = (
+    "first_open_at",
+    "last_open_at",
+    "first_click_at",
+    "last_click_at",
+    "last_bounce_at",
+    "last_complaint_at",
+    "last_unsubscribe_at",
+)
 
-    Same additive convention as the daily rollup; the Mailchimp-opens
-    backfill and the rollup fold disjoint sources, each exactly once.
+
+def _bulk_add_monthly_engagement(items):
+    """Add per-(contact, audience, client, month) open/click counts in bulk.
+
+    ``items`` is a sequence of ``(contact_id, audience_id, client_id,
+    year_month, opens, clicks)``. Both the Mailchimp-opens backfill and the
+    daily rollup use this additive path on disjoint sources.
     """
     from django.db import connection  # noqa: PLC0415 - heavy import only on demand
 
-    items = [(*scope, year_month, opens)
-             for (scope, year_month), opens in monthly.items() if opens]
+    items = [item for item in items if item[4] or item[5]]
     if not items:
         return
     existing = {}
@@ -523,38 +514,47 @@ def bulk_add_monthly_opens(monthly):
         for index in range(0, len(items), 500):
             chunk = items[index:index + 500]
             params = []
-            for contact_id, audience_id, client_id, year_month, _ in chunk:
+            for contact_id, audience_id, client_id, year_month, _, _ in chunk:
                 params += [contact_id, audience_id, client_id, year_month]
             placeholders = ",".join(["(%s,%s,%s,%s)"] * len(chunk))
             cursor.execute(
-                "SELECT id, contact_id, audience_id, client_id, year_month, opens"
+                "SELECT id, contact_id, audience_id, client_id, year_month, opens, clicks"
                 " FROM contact_monthly_engagement"
                 f" WHERE (contact_id, audience_id, client_id, year_month) IN ({placeholders})",
                 params)
             for row in cursor.fetchall():
-                existing[(row[1], row[2], row[3], row[4])] = (row[0], row[5])
+                existing[(row[1], row[2], row[3], row[4])] = (row[0], row[5], row[6])
     to_update, to_create = [], []
-    for contact_id, audience_id, client_id, year_month, opens in items:
+    for contact_id, audience_id, client_id, year_month, opens, clicks in items:
         key = (contact_id, audience_id, client_id, year_month)
         if key in existing:
-            row_id, current = existing[key]
+            row_id, current_opens, current_clicks = existing[key]
             to_update.append(ContactMonthlyEngagement(
                 id=row_id, contact_id=contact_id, audience_id=audience_id,
-                client_id=client_id, year_month=year_month, opens=current + opens))
+                client_id=client_id, year_month=year_month,
+                opens=current_opens + opens, clicks=current_clicks + clicks))
         else:
             to_create.append(ContactMonthlyEngagement(
                 contact_id=contact_id, audience_id=audience_id, client_id=client_id,
-                year_month=year_month, opens=opens, clicks=0))
+                year_month=year_month, opens=opens, clicks=clicks))
     if to_update:
         # Chunked: one giant CASE per field stalls (or blows the param
         # limit) once a flush holds tens of thousands of contacts.
-        ContactMonthlyEngagement.objects.bulk_update(to_update, ["opens"], batch_size=500)
+        ContactMonthlyEngagement.objects.bulk_update(
+            to_update, ["opens", "clicks"], batch_size=500)
     if to_create:
         ContactMonthlyEngagement.objects.bulk_create(to_create, batch_size=1000)
 
 
-def bulk_merge_open_extremes(extremes):
-    """Merge per-contact first/last open instants in bulk (min/max wins)."""
+def bulk_add_monthly_opens(monthly):
+    """Add per-(contact, audience, client, month) open counts in bulk."""
+    items = [(*scope, year_month, opens, 0)
+             for (scope, year_month), opens in monthly.items() if opens]
+    _bulk_add_monthly_engagement(items)
+
+
+def bulk_merge_engagement_extremes(extremes):
+    """Merge per-contact engagement extreme instants in bulk (min/max wins)."""
     contact_ids = list(extremes)
     if not contact_ids:
         return
@@ -565,17 +565,22 @@ def bulk_merge_open_extremes(extremes):
     for contact_id, slot in extremes.items():
         summary = existing.get(contact_id)
         if summary is None:
-            to_create.append(ContactEngagementSummary(
-                contact_id=contact_id, first_open_at=slot["first_open_at"],
-                last_open_at=slot["last_open_at"]))
+            kwargs = {field: slot[field] for field in EXTREME_FIELDS if slot.get(field) is not None}
+            if kwargs:
+                to_create.append(ContactEngagementSummary(contact_id=contact_id, **kwargs))
             continue
         changed = False
-        if summary.first_open_at is None or slot["first_open_at"] < summary.first_open_at:
-            summary.first_open_at = slot["first_open_at"]
-            changed = True
-        if summary.last_open_at is None or slot["last_open_at"] > summary.last_open_at:
-            summary.last_open_at = slot["last_open_at"]
-            changed = True
+        for field, value in slot.items():
+            if value is None:
+                continue
+            current = getattr(summary, field)
+            if field.startswith("first_"):
+                if current is None or value < current:
+                    setattr(summary, field, value)
+                    changed = True
+            elif current is None or value > current:
+                setattr(summary, field, value)
+                changed = True
         if changed:
             summary.updated_at = now
             to_update.append(summary)
@@ -585,7 +590,12 @@ def bulk_merge_open_extremes(extremes):
         # Chunked: a single CASE-WHEN per contact stalls past a few thousand
         # rows (observed: one 2000-row bulk_update burned an hour of CPU).
         ContactEngagementSummary.objects.bulk_update(
-            to_update, ["first_open_at", "last_open_at", "updated_at"], batch_size=500)
+            to_update, [*EXTREME_FIELDS, "updated_at"], batch_size=500)
+
+
+def bulk_merge_open_extremes(extremes):
+    """Merge per-contact first/last open instants in bulk (min/max wins)."""
+    bulk_merge_engagement_extremes(extremes)
 
 
 def mailchimp_campaign_map():
@@ -717,7 +727,8 @@ def archive_cutoff(*, today=None, max_age_days=None):
     return today - timedelta(days=max_age_days)
 
 
-def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None, today=None):
+def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None, today=None,
+                      heartbeat=None):
     """Move eligible raw events to S3 Parquet, then delete verified rows.
 
     Eligible = created before the cutoff day AND on a rolled-up UTC day.
@@ -820,6 +831,8 @@ def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None,
                 logger.warning("event archive deleted %d of %d verified rows", deleted, len(ordered))
         fetched += len(rows)
         last_seen = (rows[-1].created_at, rows[-1].pk)
+        if heartbeat is not None:
+            heartbeat()
         if len(rows) < PARQUET_ROWS_PER_FILE:
             break
     if dry_run:

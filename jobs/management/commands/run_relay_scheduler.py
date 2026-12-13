@@ -11,6 +11,7 @@ from jobs.services import (
     record_scheduler_heartbeat,
     recover_unenqueued_jobs,
     rollup_engagement_summaries,
+    touch_scheduler_heartbeat,
 )
 from mailing import db_retry
 from mailing.services.campaign_db_recovery import recover_campaign_db_batches
@@ -44,6 +45,10 @@ class Command(BaseCommand):
         parser.add_argument("--once", action="store_true")
         parser.add_argument("--interval", type=float, default=15.0)
 
+    def _pulse_heartbeat(self):
+        touch_scheduler_heartbeat()
+        db_retry.record_db_heartbeat()
+
     def _run_single_pass(self):
         expired = fail_expired_leases()
         recovered = recover_unenqueued_jobs()
@@ -53,9 +58,6 @@ class Command(BaseCommand):
         recover_campaign_db_batches()
         expire_stale_claims()
         reconcile_unknown_recipients()
-        pruned = prune_finished_task_results()
-        rolled, folded = rollup_engagement_summaries()
-        archived = archive_old_email_events()
         alert_stuck_transactional_messages()
         check_transactional_health()
         check_ses_delivery_gap()
@@ -68,15 +70,20 @@ class Command(BaseCommand):
         except DatabaseError:
             logger.exception("relay_scheduler_complaint_rate_skipped")
         check_queue_age()
-        # The one liveness signal this loop has. Written on every pass,
-        # including the empty ones, because "nothing to do" and "not
-        # running" have to look different to anything reading the row.
+        # The one liveness signal this loop has. Written right after the
+        # operational pass and BEFORE the daily hygiene sweeps (prune, rollup,
+        # archive) so a slow sweep or container restart never starves the
+        # heartbeat on pass 1; long sweeps also pulse between days/batches.
         record_scheduler_heartbeat(
             schedules_fired=len(fired),
             expired_leases=expired,
             recovered_jobs=recovered,
             campaigns_dispatched=len(campaigns),
         )
+        db_retry.record_db_heartbeat()
+        pruned = prune_finished_task_results()
+        rolled, folded = rollup_engagement_summaries(heartbeat=self._pulse_heartbeat)
+        archived = archive_old_email_events(heartbeat=self._pulse_heartbeat)
         if expired or recovered or fired or campaigns or pruned or rolled or archived.get("deleted_rows"):
             self.stdout.write(
                 f"leases_expired={expired} recovered={recovered} schedules_fired={len(fired)} campaigns_dispatched={len(campaigns)} task_results_pruned={bool(pruned)} engagement_days_rolled={rolled} archived_rows={archived.get('deleted_rows', 0)}"

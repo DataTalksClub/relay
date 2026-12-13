@@ -991,6 +991,7 @@ class EmailEvent(models.Model):
             models.Index(fields=["audience", "client", "created_at"], name="email_evt_aud_cli_created_idx"),
             models.Index(fields=["audience", "event_type", "created_at"], name="email_evt_aud_type_created_idx"),
             models.Index(fields=["provider_event_id"], name="email_events_provider_evt_idx"),
+            models.Index(fields=["created_at", "id"], name="email_evt_created_id_idx"),
         ]
         constraints = [
             models.UniqueConstraint(
