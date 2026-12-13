@@ -21,9 +21,9 @@ def test_real_postgresql_concurrent_start_noop_and_wrong_owner():
     assert database.startswith("relay_preflight_test"), "Never run against a serving database"
     env = {**os.environ, "DATABASE_URL": URL}
 
-    def launch(*args):
+    def launch(*args, environment=env):
         return subprocess.Popen(
-            [os.sys.executable, "manage.py", *args], cwd=ROOT, env=env,
+            [os.sys.executable, "manage.py", *args], cwd=ROOT, env=environment,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
 
@@ -51,7 +51,11 @@ def test_real_postgresql_concurrent_start_noop_and_wrong_owner():
             cursor.execute("CREATE VIEW public.restored_view AS SELECT 1 AS id")
             cursor.execute("CREATE FUNCTION public.restored_function() RETURNS int LANGUAGE SQL AS 'SELECT 1'")
     args = ("db_preflight", "--expected-role", role, "--expected-database", database)
-    runner = launch(*args)
+    # Match the restricted deployment runner. Empty values override a local .env.
+    preflight_env = dict(
+        env, DEBUG="0", AUTH_BASE_URL="", AUTH_CALLBACK_URL="", AUTH_CLIENT_ID="", AUTH_ISSUER="",
+    )
+    runner = launch(*args, environment=preflight_env)
     output, _ = runner.communicate(timeout=60)
     assert runner.returncode != 0
     for name in ["restored_parent", "restored_partition", "restored_index", "restored_sequence", "restored_view", "restored_function"]:
@@ -62,7 +66,7 @@ def test_real_postgresql_concurrent_start_noop_and_wrong_owner():
     with psycopg2.connect(URL) as connection:
         with connection.cursor() as cursor:
             cursor.execute(f'REASSIGN OWNED BY restore_owner TO "{role}"')
-    runner = launch(*args)
+    runner = launch(*args, environment=preflight_env)
     output, _ = runner.communicate(timeout=60)
     assert runner.returncode == 0, output
     assert "DB preflight PASS" in output

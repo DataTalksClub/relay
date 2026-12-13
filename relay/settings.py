@@ -77,7 +77,10 @@ AUTH_ISSUER = os.environ.get("AUTH_ISSUER", "").rstrip("/")
 AUTH_JWKS_URL = os.environ.get(
     "AUTH_JWKS_URL", f"{AUTH_ISSUER}/.well-known/jwks.json" if AUTH_ISSUER else ""
 )
-if not DEBUG and not TESTING:
+# The restricted deployment runner supplies only database settings and SECRET_KEY.
+# This command checks DB ownership and migrations without serving HTTP.
+_database_preflight = Path(sys.argv[0]).name == "manage.py" and sys.argv[1:2] == ["db_preflight"]
+if not DEBUG and not TESTING and not _database_preflight:
     _missing_auth = sorted(
         name
         for name, value in (
