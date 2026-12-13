@@ -1,5 +1,7 @@
 import binascii
+import html
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -183,8 +185,45 @@ def send_raw_bytes(*, ses_client, source, to_email, raw_data, cc=None, bcc=None,
     )
 
 
+def _linkify_line(line: str) -> str:
+    url_re = re.compile(r'https?://[^\s<>"]+')
+    parts: list[str] = []
+    pos = 0
+    for match in url_re.finditer(line):
+        start, end = match.span()
+        if start > pos:
+            parts.append(html.escape(line[pos:start], quote=False))
+        url = match.group(0)
+        trailing = ""
+        while url and url[-1] in ".,;:!?)":
+            if url[-1] == ")" and url.count("(") >= url.count(")"):
+                break
+            trailing = url[-1] + trailing
+            url = url[:-1]
+        if url:
+            escaped_href = html.escape(url, quote=True)
+            escaped_label = html.escape(url, quote=False)
+            parts.append(f'<a href="{escaped_href}">{escaped_label}</a>')
+        if trailing:
+            parts.append(html.escape(trailing, quote=False))
+        pos = end
+    if pos < len(line):
+        parts.append(html.escape(line[pos:], quote=False))
+    return "".join(parts)
+
+
+def plain_text_to_html(text: str) -> str:
+    normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    if not normalized.strip():
+        return "<p></p>"
+    paragraphs = re.split(r"\n[ \t]*\n+", normalized)
+    rendered = ["<p>" + "<br>".join(_linkify_line(line) for line in para.split("\n")) + "</p>" for para in paragraphs]
+    return "\n".join(rendered)
+
+
 def _simple_parameters(envelope, content):
-    body = {"Html": {"Charset": "UTF-8", "Data": content.html}}
+    html_body = content.html or (plain_text_to_html(content.text) if content.text else "")
+    body = {"Html": {"Charset": "UTF-8", "Data": html_body}}
     if content.text:
         body["Text"] = {"Charset": "UTF-8", "Data": content.text}
     destination = {"ToAddresses": [envelope.to_email]}
@@ -275,12 +314,13 @@ def _add_html_alternative(message, html, *, text_cte=None):
 
 def _ordinary_body(message, content, *, text_cte=None):
     cte_kw = {} if text_cte is None else {"cte": text_cte}
+    html_body = content.html or (plain_text_to_html(content.text) if content.text else "")
     if content.text:
         message.set_content(content.text, **cte_kw)
-        if content.html:
-            _add_html_alternative(message, content.html, text_cte=text_cte)
+        if html_body:
+            _add_html_alternative(message, html_body, text_cte=text_cte)
     else:
-        message.set_content(content.html, subtype="html", **cte_kw)
+        message.set_content(html_body, subtype="html", **cte_kw)
     if content.parts:
         if message.get_content_maintype() != "multipart" or message.get_content_subtype() != "mixed":
             message.make_mixed()

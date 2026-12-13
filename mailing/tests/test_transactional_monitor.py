@@ -303,9 +303,37 @@ def test_ops_transport_uses_existing_config_and_fixed_test_recipient(monkeypatch
                        "--from=" + settings.RELAY_TRANSACTIONAL_MONITOR_FROM,
                        "--timeout=15", "--", "dev@dtcdev.click"]
     assert b"To: dev@dtcdev.click" in transport.call_args.kwargs["input"]
+    assert b"multipart/alternative" in transport.call_args.kwargs["input"]
+    assert b"text/html" in transport.call_args.kwargs["input"]
     assert b"unwanted@example.invalid" not in transport.call_args.kwargs["input"]
     assert transport.call_args.kwargs["timeout"] == 20
     assert message_id.endswith("@relay.datatalks.club>")
+
+
+def test_ses_plain_text_only_auto_converts_to_html():
+    from email import policy
+    from email.parser import BytesParser
+    from mailing.ses import _Content, _Envelope, _raw_message, _simple_parameters, plain_text_to_html
+
+    text = "Hello <team> & friends\nLine two\n\nCheck https://relay.datatalks.club/health?a=1&b=2."
+    rendered = plain_text_to_html(text)
+    assert rendered == (
+        "<p>Hello &lt;team&gt; &amp; friends<br>Line two</p>\n"
+        '<p>Check <a href="https://relay.datatalks.club/health?a=1&amp;b=2">'
+        "https://relay.datatalks.club/health?a=1&amp;b=2</a>.</p>"
+    )
+    envelope = _Envelope("alerts@dtcdev.click", "dev@dtcdev.click", "", None, None, None)
+    content = _Content("Subject", "", text, None, None, None)
+    simple = _simple_parameters(envelope, content)
+    assert simple["Message"]["Body"]["Text"]["Data"] == text
+    assert simple["Message"]["Body"]["Html"]["Data"] == rendered
+    parsed = BytesParser(policy=policy.default).parsebytes(_raw_message(envelope, content).as_bytes())
+    assert parsed.get_content_type() == "multipart/alternative"
+    assert parsed.get_body(preferencelist=("plain",)).get_content().strip() == text
+    assert parsed.get_body(preferencelist=("html",)).get_content().strip() == rendered
+    # Existing HTML passes through unchanged.
+    existing = _Content("Subject", "<div>Custom</div>", text, None, None, None)
+    assert _simple_parameters(envelope, existing)["Message"]["Body"]["Html"]["Data"] == "<div>Custom</div>"
 
 
 def test_ops_transport_obeys_enforced_dry_run(monkeypatch, settings):

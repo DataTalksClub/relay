@@ -15,7 +15,7 @@ from django.utils import timezone
 from mailing.aws import ses_client_for_source
 from mailing.dry_run import ensure_transport_allowed
 from mailing.models import Client, TransactionalMessage, TransactionalMonitorState, TransactionalRequestMinute
-from mailing.ses import send_email
+from mailing.ses import plain_text_to_html, send_email
 from mailing.ses_rate_limiter import TRANSACTIONAL
 
 logger = logging.getLogger(__name__)
@@ -127,6 +127,7 @@ def send_ops_smtp(source, destination, kind, body):
     message["Subject"] = "[Relay transactional monitor] " + kind
     message["Message-ID"] = make_msgid(domain="relay.datatalks.club")
     message.set_content(body)
+    message.add_alternative(plain_text_to_html(body), subtype="html")
     try:
         subprocess.run(
             ["/usr/bin/msmtp", "--file=" + settings.RELAY_TRANSACTIONAL_MONITOR_MSMTP_CONFIG,

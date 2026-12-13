@@ -17,7 +17,7 @@ MIME cost drops from milliseconds to microseconds.
 import logging
 from dataclasses import dataclass
 
-from mailing.ses import _Content, _Envelope, _raw_message
+from mailing.ses import _Content, _Envelope, _raw_message, plain_text_to_html
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +52,8 @@ def build_campaign_template(*, source, subject, html_body, text_body, headers=No
     sentinel does not survive encoding intact.
     """
     headers = dict(headers or {})
+    if not html_body and text_body:
+        html_body = plain_text_to_html(text_body)
     envelope = _Envelope(source, TO_SENTINEL, reply_to or "", None, None, None)
     content = _Content(subject, html_body, text_body, headers, None, None)
     raw = _raw_message(envelope, content, text_cte="8bit").as_bytes()
