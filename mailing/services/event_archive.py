@@ -734,7 +734,7 @@ def backfill_mailchimp_opens(*, opens_path, dry_run=False, client=None, run_id=N
 # Reconcile: absolute monthly/extremes from PG events + opens files
 # ---------------------------------------------------------------------------
 
-def reconcile_engagement_summaries(*, opens_paths, dry_run=False):
+def reconcile_engagement_summaries(*, opens_paths, dry_run=False, today=None, cutoff_days=2):
     """Set engagement summaries to absolute recomputed values (bulk).
 
     Expected monthly opens/clicks = PG-event GROUP BYs + opens-file folds;
@@ -787,9 +787,19 @@ def reconcile_engagement_summaries(*, opens_paths, dry_run=False):
                 slot2["last_open_at"] = max(slot2.get("last_open_at") or occurred, occurred)
 
     # PG side, streamed in chunks to bound memory (ORM: same SQL on PG/SQLite).
+    # Cutoff: the scheduler owns days >= cutoff (it folds them exactly once
+    # when they complete). Reconciling those days too could clobber a
+    # concurrent scheduler fold, so monthly keys at/after the cutoff month
+    # are skipped, and last_* extremes only move for contacts with no PG
+    # activity since the cutoff. first_* moves are always safe (true minima
+    # only decrease as older sources arrive, and the scheduler never lowers
+    # them: new days are newer than any first instant it could set).
+    cutoff = (today if today is not None else timezone.now().date()) - timedelta(days=cutoff_days)
+    cutoff_start = timezone.make_aware(datetime.combine(cutoff, datetime.min.time()))
+    cutoff_month = f"{cutoff.year:04d}-{cutoff.month:02d}"
     pg_scope = EmailEvent.objects.filter(
         contact__isnull=False, audience__isnull=False, client__isnull=False,
-        event_type__in=ROLLUP_TYPES)
+        event_type__in=ROLLUP_TYPES, created_at__lt=cutoff_start)
     for row in pg_scope.order_by().values(
             "contact_id", "audience_id", "client_id", month=TruncMonth("created_at")
     ).annotate(
@@ -803,6 +813,7 @@ def reconcile_engagement_summaries(*, opens_paths, dry_run=False):
         slot[1] += row["clicks"] or 0
     for row in EmailEvent.objects.filter(
             contact__isnull=False, event_type__in=ROLLUP_TYPES,
+            created_at__lt=cutoff_start,
     ).order_by().values("contact_id").annotate(
         first_open=Min("created_at", filter=Q(event_type=EmailEventType.OPEN)),
         last_open=Max("created_at", filter=Q(event_type=EmailEventType.OPEN)),
@@ -835,9 +846,16 @@ def reconcile_engagement_summaries(*, opens_paths, dry_run=False):
     items = list(expected_monthly.items())
     for index in range(0, len(items), 1000):
         chunk = items[index:index + 1000]
-        current = fetch_monthly_existing([(*scope, year_month) for (scope, year_month), _ in chunk])
+        # Months at/after the cutoff belong to the scheduler (it folds new
+        # days exactly once); reconciling them could clobber a concurrent
+        # scheduler fold, so they are skipped here (and contain no old opens).
+        chunk = [(scope, year_month, values) for (scope, year_month), values in chunk
+                 if year_month < cutoff_month]
+        if not chunk:
+            continue
+        current = fetch_monthly_existing([(*scope, year_month) for scope, year_month, _ in chunk])
         to_update, to_create = [], []
-        for (scope, year_month), (opens, clicks) in chunk:
+        for scope, year_month, (opens, clicks) in chunk:
             key = (*scope, year_month)
             if key in current:
                 row_id, cur_opens, cur_clicks = current[key]
@@ -855,11 +873,10 @@ def reconcile_engagement_summaries(*, opens_paths, dry_run=False):
                 report["monthly_created"] += 1
         if dry_run:
             continue
-        if not dry_run:
-            if to_update:
-                ContactMonthlyEngagement.objects.bulk_update(to_update, ["opens", "clicks"])
-            if to_create:
-                ContactMonthlyEngagement.objects.bulk_create(to_create, batch_size=1000)
+        if to_update:
+            ContactMonthlyEngagement.objects.bulk_update(to_update, ["opens", "clicks"])
+        if to_create:
+            ContactMonthlyEngagement.objects.bulk_create(to_create, batch_size=1000)
     if dry_run:
         with connection.cursor() as cursor:
             cursor.execute("SELECT count(*) FROM contact_monthly_engagement")
@@ -867,6 +884,13 @@ def reconcile_engagement_summaries(*, opens_paths, dry_run=False):
             cursor.execute("SELECT count(*) FROM contact_engagement_summary")
             report["summaries_in_db"] = cursor.fetchone()[0]
     contact_ids = list(expected_extremes)
+    # Contacts with PG activity since the cutoff belong to the scheduler for
+    # recency: its folds keep their last_* current. Reconciling their last_*
+    # could clobber a concurrent scheduler fold, so only first_* (true minima
+    # the scheduler can never lower, since new days are newer) always write.
+    recently_active = set(EmailEvent.objects.filter(
+        created_at__gte=cutoff_start,
+    ).values_list("contact_id", flat=True).distinct().iterator(chunk_size=5000))
     for index in range(0, len(contact_ids), 1000):
         chunk_ids = contact_ids[index:index + 1000]
         existing = ContactEngagementSummary.objects.filter(
@@ -888,9 +912,14 @@ def reconcile_engagement_summaries(*, opens_paths, dry_run=False):
                 report["extremes_created"] += 1
                 continue
             changed = False
+            recent = contact_id in recently_active
             for field in ("first_open_at", "last_open_at", "first_click_at", "last_click_at",
                           "last_bounce_at", "last_complaint_at", "last_unsubscribe_at"):
                 if slot.get(field) != getattr(summary, field):
+                    if recent and not field.startswith("first_"):
+                        # Scheduler-owned recency: its concurrent folds keep
+                        # these current; reconciling them could clobber one.
+                        continue
                     setattr(summary, field, slot.get(field))
                     changed = True
             if changed:

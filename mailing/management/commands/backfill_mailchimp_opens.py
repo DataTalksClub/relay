@@ -20,10 +20,15 @@ class Command(BaseCommand):
         parser.add_argument("--opens", required=True, help="Path to opens.jsonl.")
         parser.add_argument("--dry-run", action="store_true",
                             help="Report rows/days without uploading or writing summaries.")
+        parser.add_argument("--upload-only", action="store_true",
+                            help="Upload Parquet + manifest without folding summaries "
+                                 "(pair with reconcile_engagement_summaries).")
 
     def handle(self, *args, **options):
         try:
-            report = backfill_mailchimp_opens(opens_path=options["opens"], dry_run=options["dry_run"])
+            report = backfill_mailchimp_opens(
+                opens_path=options["opens"], dry_run=options["dry_run"],
+                upload_only=options["upload_only"])
         except (OSError, ValueError) as exc:
             raise CommandError(str(exc)) from None
         self.stdout.write(json.dumps(report, sort_keys=True))
