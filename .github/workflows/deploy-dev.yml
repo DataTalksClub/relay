@@ -59,6 +59,11 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_MODE == 'contabo' && '["self-hosted","contabo"]' || '["ubuntu-24.04"]') }}
     env:
       SECRET_KEY: django-insecure-ci-only-not-for-deployment
+      # The PostgreSQL test launches manage.py subprocesses with DEBUG=False.
+      AUTH_BASE_URL: https://auth.example.test
+      AUTH_CLIENT_ID: ci-only-not-for-deployment
+      AUTH_CALLBACK_URL: https://relay.example.test/auth/callback
+      AUTH_ISSUER: https://issuer.example.test/pool
     services:
       postgres:
         image: postgres:16
