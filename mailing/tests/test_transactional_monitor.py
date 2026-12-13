@@ -1,5 +1,7 @@
 import subprocess
 from datetime import UTC, datetime, timedelta
+from email import policy
+from email.parser import BytesParser
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
@@ -19,6 +21,7 @@ from mailing.models import (
 )
 from mailing.services import transactional_monitor as monitor
 from mailing.services.auth import create_client_api_key
+from mailing.ses import _Content, _Envelope, _raw_message, _simple_parameters, plain_text_to_html
 from mailing.transactional_monitor_middleware import TransactionalMonitorMiddleware
 
 pytestmark = pytest.mark.django_db
@@ -311,10 +314,6 @@ def test_ops_transport_uses_existing_config_and_fixed_test_recipient(monkeypatch
 
 
 def test_ses_plain_text_only_auto_converts_to_html():
-    from email import policy
-    from email.parser import BytesParser
-    from mailing.ses import _Content, _Envelope, _raw_message, _simple_parameters, plain_text_to_html
-
     text = "Hello <team> & friends\nLine two\n\nCheck https://relay.datatalks.club/health?a=1&b=2."
     rendered = plain_text_to_html(text)
     assert rendered == (
