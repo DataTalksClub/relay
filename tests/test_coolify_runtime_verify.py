@@ -293,3 +293,46 @@ def test_promotion_uses_current_gate_while_preserving_historical_compose():
                  if step.get("uses") == "actions/checkout@v5"]
     assert checkouts[0]["ref"] == "${{ needs.select.outputs.source_sha }}"
     assert checkouts[1] == {"ref": "${{ github.sha }}", "path": ".deploy-verifier", "sparse-checkout": "scripts"}
+
+
+STALE = {"name": "provider-events-worker-4", "image": "ghcr.io/datatalksclub/relay:old",
+         "status": "exited", "exclude_from_status": True}
+
+
+def test_excluded_stale_rows_do_not_block_or_fail_the_rollout():
+    apps = [*SERVICE["applications"], STALE]
+    ready, reason, fatal = verify.coolify_ready(apps, IMAGE)
+    assert ready and not fatal and "provider-events-worker-4" in reason
+
+
+def test_old_image_exited_row_waits_instead_of_failing_fast():
+    apps = [*SERVICE["applications"],
+            {"name": "provider-events-worker-5", "image": "ghcr.io/datatalksclub/relay:old", "status": "exited"}]
+    ready, _, fatal = verify.coolify_ready(apps, IMAGE)
+    assert not ready and not fatal
+
+
+@pytest.mark.parametrize("status", ["exited", "dead"])
+def test_new_image_fatal_state_still_fails_fast(status):
+    apps = [*SERVICE["applications"],
+            {**SERVICE["applications"][1], "status": status}]
+    ready, _, fatal = verify.coolify_ready(apps, IMAGE)
+    assert not ready and fatal
+
+
+def test_new_service_exited_on_new_image_waits_for_first_start():
+    apps = [*SERVICE["applications"],
+            {"name": "provider-events-worker-9", "image": IMAGE, "status": "exited"}]
+    ready, _, fatal = verify.coolify_ready(apps, IMAGE, frozenset({"provider-events-worker-9"}))
+    assert not ready and not fatal
+
+
+def test_mid_rollout_snapshot_replays_prod_run_49267627701_without_failing_fast():
+    """Stale exited rows plus starting apps must poll, not fail the deploy."""
+    service = {"status": "starting:unhealthy", "applications": [
+        {**SERVICE["applications"][0], "status": "starting:unknown"},
+        {**SERVICE["applications"][1], "status": "starting:unknown"},
+        STALE,
+    ]}
+    ready, _, fatal = verify.service_ready(service, IMAGE, {**PAYLOAD, "image_tag": "old"}, TAG, SHA)
+    assert not ready and not fatal

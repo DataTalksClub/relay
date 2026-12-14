@@ -89,11 +89,19 @@ those require edge telemetry. A total stoppage is still covered by the gap
 check. Database outages can also prevent counters and the scheduler from
 working; existing external ops availability checks remain necessary.
 
-Production alerts use the same msmtp/SES SMTP path as the host's ops alerts,
-with From `noreply@datatalks.club` and recipient `dev@dtcdev.click`. The scheduler
-alone mounts `/etc/msmtprc` read-only at `/run/relay-ops-msmtprc`; credentials
-stay in the existing host file and are never copied into git or environment
-variables. The image includes msmtp. `RELAY_TRANSACTIONAL_MONITOR_MSMTP_CONFIG`
+Production alerts use the same msmtp/SES SMTP path as the host's ops alerts.
+The scheduler alone mounts the host `/etc/msmtprc` read-only at
+`/run/relay-ops-msmtprc`; credentials stay in the existing host file and are
+never copied into git or environment variables. Two host-side requirements
+(intake c4c61e75): the file must be owned by the container user (uid 10001,
+mode 600) because msmtp refuses a secrets file owned by anyone else, and
+`RELAY_TRANSACTIONAL_MONITOR_FROM` must match an SES identity the mounted
+file's selected account may send as (the `ses` account cannot send the
+`noreply@datatalks.club` identity, so production sets
+`RELAY_TRANSACTIONAL_MONITOR_FROM=alerts@dtcdev.click`, which selects the
+working `alerts` account). Recreate both after any host credential rotation:
+`chown 10001:10001 /etc/msmtprc && chmod 600 /etc/msmtprc`, then
+`docker exec -u relay scheduler ... manage.py check_transactional_health --test-alert`. The image includes msmtp. `RELAY_TRANSACTIONAL_MONITOR_MSMTP_CONFIG`
 selects this config file; without it the monitor uses Relay's SES API transport.
 The production send role cannot send the ops identity, so the SMTP mount is
 required there. Override From/To with `RELAY_TRANSACTIONAL_MONITOR_FROM` / `_TO`.

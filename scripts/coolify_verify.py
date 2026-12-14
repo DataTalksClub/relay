@@ -49,6 +49,14 @@ fail fast immediately.
 
 The service aggregate must have settled to running (running:unknown is
 valid for workers without healthchecks). Public readiness bypasses caches.
+
+Stale rows (intake c4c61e75, prod run 49267627701): compose services removed
+earlier stay in ``applications[]`` as exited on the previous image, and the
+rollout resurrects them until they are stopped. A fail-fast on any
+exited/dead/failed row therefore kills the deploy while the real rollout
+is still starting. Rows the operator excludes from the Coolify status are
+skipped entirely, and a fatal state only fails fast on the expected image;
+anything else keeps polling until the deadline.
 """
 
 from __future__ import annotations
@@ -97,13 +105,22 @@ def coolify_ready(applications: list[dict] | None, want_image: str, new_services
     """Evaluate one Coolify poll.
 
     Returns (ready, reason, fatal). ``fatal`` means the deploy is
-    definitively broken (e.g. exited/dead/failed container) and the caller
-    should fail fast instead of polling to the deadline. Non-fatal
+    definitively broken (e.g. a NEW container exited/dead/failed) and the
+    caller should fail fast instead of polling to the deadline. Non-fatal
     not-ready (old image, starting, restarting, unhealthy, missing list)
     means keep polling; a deadline expiry still fails the job. Coolify's
     ``unhealthy`` carries no container age, so a worker inside its health
     start period looks the same as a broken one; the age-aware Docker gate
     (:func:`runtime_ready`) decides when unhealthy becomes fatal.
+
+    Stale rows excluded from the Coolify status (removed compose services
+    that Coolify keeps reporting, e.g. intake c4c61e75) are skipped: they
+    are not part of this rollout and must not fail it. Likewise a fatal
+    state on an OLD image is a draining/stale container, not a crash of
+    the release being deployed -- only a fatal state on ``want_image``
+    proves the new container is broken. (A service added by this deploy
+    still reports "exited" until Coolify first starts it; see
+    ``new_services``.)
 
     NOTE: ``ready=True`` here alone does NOT prove the new containers
     run -- ``applications[].image`` is Coolify's desired state and flips
@@ -113,28 +130,40 @@ def coolify_ready(applications: list[dict] | None, want_image: str, new_services
     if not applications:
         return False, "no applications in Coolify response yet", False
     problems: list[str] = []
+    skipped: list[str] = []
     fatal = False
+    evaluated = 0
     for app in applications:
+        label = _name(app) or "?"
+        if app.get("exclude_from_status"):
+            skipped.append(label)
+            continue
+        evaluated += 1
         image = str(app.get("image", "") or "")
         status = _status(app)
         lowered = status.lower()
-        label = _name(app) or "?"
         if image != want_image:
             problems.append(f"{label}: image {image!r} != {want_image!r}")
         if not status.startswith("running"):
             problems.append(f"{label}: status {status!r} not running")
         elif "unhealthy" in lowered:
             problems.append(f"{label}: status {status!r} not healthy yet")
-        # A service added by this deploy reports "exited" until Coolify first
-        # starts it; that is not a crash. A real crash of the new container is
-        # still fatal through runtime_ready's Docker evidence.
+        # A fatal state on the previous release is a draining container or a
+        # stale row, not a crash of this rollout -- keep polling. A service
+        # added by this deploy reports "exited" until Coolify first starts
+        # it; that is not a crash. A real crash of the new container is
+        # still fatal through this gate and runtime_ready's Docker evidence.
+        if image != want_image:
+            continue
         fatal_tokens = tuple(t for t in FATAL_SUBSTRINGS if not (label in new_services and t == "exited"))
         if any(token in lowered for token in fatal_tokens):
             problems.append(f"{label}: fatal status {status!r}")
             fatal = True
     if problems:
-        return False, "; ".join(problems), fatal
-    return True, f"all {len(applications)} apps on {want_image} and running", False
+        skipped_note = f"; skipped excluded: {', '.join(skipped)}" if skipped else ""
+        return False, "; ".join(problems) + skipped_note, fatal
+    skipped_note = f" (skipped excluded: {', '.join(skipped)})" if skipped else ""
+    return True, f"all {evaluated} apps on {want_image} and running{skipped_note}", False
 
 
 def release_matches(payload: dict | None, want_tag: str, want_sha: str | None = None) -> tuple[bool, str]:
