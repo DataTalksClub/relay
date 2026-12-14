@@ -1,11 +1,12 @@
 import logging
+import uuid
 from datetime import datetime
 from datetime import timezone as datetime_timezone
 from urllib.parse import urlparse
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import DatabaseError, OperationalError, connection, transaction
+from django.db import DatabaseError, IntegrityError, OperationalError, connection, transaction
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
@@ -58,6 +59,20 @@ def _recipient_id_for_tracking_token(raw_token):
     return CampaignRecipient.objects.filter(tracking_token_hash=hashed_token).values_list("pk", flat=True).first()
 
 
+def _new_tracking_event_id():
+    """Stable per-request identity for one accepted open/click.
+
+    Minted once on the web path before enqueue, carried on the payload, and
+    stored as ``EmailEvent.provider_event_id`` (covered by the existing
+    ``unique_nonempty_provider_event_id`` constraint). A task retry or a
+    concurrent duplicate therefore replays the *same* identity instead of
+    minting a second event, while distinct requests keep distinct rows.
+    The ``trk-`` prefix namespaces tracking keys inside the provider-event-id
+    space SES (``sns-…``), Mailchimp and demo fixtures already share.
+    """
+    return f"trk-{uuid.uuid4().hex}"
+
+
 def _enqueue_tracking_event(payload):
     from mailing import tasks  # noqa: PLC0415 - tasks imports services; avoid the cycle
 
@@ -77,7 +92,12 @@ def record_open(raw_token, *, ip=None, country=None, city=None):
     recipient_id = _recipient_id_for_tracking_token(raw_token)
     if recipient_id is None:
         return None
-    payload = {"kind": "open", "recipient_id": recipient_id, "occurred_at": timezone.now().isoformat()}
+    payload = {
+        "kind": "open",
+        "recipient_id": recipient_id,
+        "occurred_at": timezone.now().isoformat(),
+        "provider_event_id": _new_tracking_event_id(),
+    }
     if ip:
         payload["ip"] = ip
     if country:
@@ -114,6 +134,7 @@ def record_click(raw_token, destination_url, signature=None, *, ip=None, country
         "kind": "click",
         "recipient_id": recipient.pk,
         "occurred_at": timezone.now().isoformat(),
+        "provider_event_id": _new_tracking_event_id(),
         "url": destination_url,
     }
     if ip:
@@ -127,7 +148,18 @@ def record_click(raw_token, destination_url, signature=None, *, ip=None, country
 
 
 def apply_tracking_event(payload):
-    """Worker side: persist one open/click. Recipient row lock only, counters after commit."""
+    """Worker side: persist one open/click. Recipient row lock only, counters after commit.
+
+    Idempotent per accepted request: the payload's ``provider_event_id``
+    (minted once in ``record_open``/``record_click``) is stored on the
+    ``EmailEvent`` row, which carries a unique constraint on nonempty values.
+    A retry or concurrent duplicate therefore returns the already-committed
+    event with no second increment and no second callback. Payloads queued
+    before the identity existed take the legacy path (no replay key).
+    The post-commit engagement refresh is best-effort: a transient failure
+    there is covered by the durable refresh task instead of failing this
+    task and replaying the whole increment.
+    """
     kind = payload["kind"]
     if kind not in {"open", "click"}:
         raise ValueError(f"unknown tracking event kind {kind!r}")
@@ -135,45 +167,82 @@ def apply_tracking_event(payload):
     ip = payload.get("ip") or None
     country = payload.get("country") or None
     city = payload.get("city") or None
-    with transaction.atomic():
-        # Tracking events run as DB tasks whose later completion commit is synchronous
-        # (see mailing.services.db_commit), so this one may skip the commit fsync.
-        set_local_async_commit()
-        recipient = (
-            CampaignRecipient.objects.select_for_update(of=("self",))
-            .select_related("campaign", "campaign__client", "campaign__audience", "contact")
-            .filter(pk=payload["recipient_id"])
-            .first()
-        )
-        if recipient is None:
-            return None
-        if kind == "open":
-            update_fields = ["open_count", "updated_at"]
-            recipient.open_count += 1
-            if recipient.first_opened_at is None:
-                recipient.first_opened_at = occurred_at
-                update_fields.append("first_opened_at")
-            recipient.save(update_fields=update_fields)
-            event = _create_campaign_event(recipient, EmailEventType.OPEN, ip=ip, country=country, city=city)
-        else:
-            update_fields = ["click_count", "updated_at"]
-            recipient.click_count += 1
-            if recipient.first_clicked_at is None:
-                recipient.first_clicked_at = occurred_at
-                update_fields.append("first_clicked_at")
-            recipient.save(update_fields=update_fields)
-            event = _create_campaign_event(
-                recipient,
-                EmailEventType.CLICK,
-                url=payload.get("url", ""),
-                ip=ip,
-                country=country,
-                city=city,
+    event_key = payload.get("provider_event_id") or ""
+    try:
+        with transaction.atomic():
+            # Tracking events run as DB tasks whose later completion commit is synchronous
+            # (see mailing.services.db_commit), so this one may skip the commit fsync.
+            set_local_async_commit()
+            recipient = (
+                CampaignRecipient.objects.select_for_update(of=("self",))
+                .select_related("campaign", "campaign__client", "campaign__audience", "contact")
+                .filter(pk=payload["recipient_id"])
+                .first()
             )
-        emit_cmp_contact_event(event)
-        emit_client_callback(event)
-    refresh_campaign_engagement_counts_if_due(recipient.campaign_id)
+            if recipient is None:
+                return None
+            if event_key:
+                existing = EmailEvent.objects.filter(provider_event_id=event_key).first()
+                if existing is not None:
+                    return existing
+            if kind == "open":
+                update_fields = ["open_count", "updated_at"]
+                recipient.open_count += 1
+                if recipient.first_opened_at is None:
+                    recipient.first_opened_at = occurred_at
+                    update_fields.append("first_opened_at")
+                recipient.save(update_fields=update_fields)
+                event = _create_campaign_event(
+                    recipient, EmailEventType.OPEN, ip=ip, country=country, city=city, provider_event_id=event_key
+                )
+            else:
+                update_fields = ["click_count", "updated_at"]
+                recipient.click_count += 1
+                if recipient.first_clicked_at is None:
+                    recipient.first_clicked_at = occurred_at
+                    update_fields.append("first_clicked_at")
+                recipient.save(update_fields=update_fields)
+                event = _create_campaign_event(
+                    recipient,
+                    EmailEventType.CLICK,
+                    url=payload.get("url", ""),
+                    ip=ip,
+                    country=country,
+                    city=city,
+                    provider_event_id=event_key,
+                )
+            emit_cmp_contact_event(event)
+            emit_client_callback(event)
+    except IntegrityError:
+        # Lost a commit race with a concurrent duplicate carrying the same
+        # identity: our increment rolled back with the transaction, so return
+        # the winner instead of recording a second event. Anything else that
+        # violates a constraint re-raises below when no such winner exists.
+        if not event_key:
+            raise
+        winner = EmailEvent.objects.filter(provider_event_id=event_key).first()
+        if winner is None:
+            raise
+        return winner
+    _refresh_engagement_best_effort(recipient.campaign_id)
     return event
+
+
+def _refresh_engagement_best_effort(campaign_id):
+    """Refresh engagement counters without failing the tracking event.
+
+    Counters are a pure function of recipient rows, so a skipped refresh
+    loses nothing: the drain-time refresh and the durable task converge them.
+    A transient failure here used to fail the whole tracking task, whose
+    delayed retry then replayed the increment and callbacks a second time.
+    """
+    from django.db import InterfaceError  # noqa: PLC0415 - keep module import light
+
+    try:
+        refresh_campaign_engagement_counts_if_due(campaign_id)
+    except (DatabaseError, InterfaceError):
+        logger.warning("tracking_refresh_deferred campaign_id=%s reason=transient_refresh_failed", campaign_id)
+        _enqueue_engagement_refresh(campaign_id)
 
 
 class UnsubscribeOutcome:
@@ -204,9 +273,7 @@ def apply_unsubscribe(raw_token):
 
         # If this enqueue also fails the exception propagates: the view shows an
         # error and nothing pretends the unsubscribe was recorded.
-        tasks.apply_deferred_unsubscribe.enqueue(
-            {"recipient_id": recipient.pk, "occurred_at": occurred_at.isoformat()}
-        )
+        tasks.apply_deferred_unsubscribe.enqueue({"recipient_id": recipient.pk, "occurred_at": occurred_at.isoformat()})
         return recipient, UnsubscribeOutcome.DEFERRED
     return recipient, UnsubscribeOutcome.APPLIED
 
@@ -263,9 +330,7 @@ def refresh_campaign_engagement_counts_if_due(campaign_id):
     """
     from django_tasks_db.models import DBTaskResult  # noqa: PLC0415
 
-    due = cache.add(
-        f"campaign-engagement-counts:{campaign_id}", 1, timeout=ENGAGEMENT_COUNTS_REFRESH_INTERVAL_SECONDS
-    )
+    due = cache.add(f"campaign-engagement-counts:{campaign_id}", 1, timeout=ENGAGEMENT_COUNTS_REFRESH_INTERVAL_SECONDS)
     if not due and DBTaskResult.objects.filter(queue_name=TRACKING_QUEUE, status="READY").exists():
         return False
     refresh_campaign_engagement_counts(campaign_id)
@@ -307,7 +372,9 @@ def refresh_campaign_engagement_counts(campaign):
     return counts
 
 
-def _create_campaign_event(recipient, event_type, *, url="", metadata=None, ip=None, country=None, city=None):
+def _create_campaign_event(
+    recipient, event_type, *, url="", metadata=None, ip=None, country=None, city=None, provider_event_id=""
+):
     return EmailEvent.objects.create(
         campaign=recipient.campaign,
         campaign_recipient=recipient,
@@ -315,6 +382,7 @@ def _create_campaign_event(recipient, event_type, *, url="", metadata=None, ip=N
         client=recipient.campaign.client,
         audience=recipient.campaign.audience,
         event_type=event_type,
+        provider_event_id=provider_event_id,
         url=url,
         ip=ip,
         country=country,
