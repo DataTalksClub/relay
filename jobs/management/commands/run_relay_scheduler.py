@@ -18,7 +18,11 @@ from mailing.services.campaign_db_recovery import recover_campaign_db_batches
 from mailing.services.campaigns import dispatch_due_campaigns
 from mailing.services.complaints import check_complaint_rate
 from mailing.services.queue_monitor import check_queue_age
-from mailing.services.send_reconcile import expire_stale_claims, reconcile_unknown_recipients
+from mailing.services.send_reconcile import (
+    expire_stale_claims,
+    reconcile_early_ses_events,
+    reconcile_unknown_recipients,
+)
 from mailing.services.ses_monitor import check_ses_delivery_gap
 from mailing.services.task_leases import fail_stale_campaign_tasks
 from mailing.services.transactional_monitor import check_transactional_health
@@ -58,6 +62,13 @@ class Command(BaseCommand):
         recover_campaign_db_batches()
         expire_stale_claims()
         reconcile_unknown_recipients()
+        # Independent early-SES recovery: bounded fair passes outside sender
+        # transactions. Never fails the scheduler pass; metrics are logged
+        # inside reconcile_early_ses_events.
+        try:
+            reconcile_early_ses_events()
+        except Exception:  # noqa: BLE001 - early recovery must not stall the scheduler
+            logger.exception("relay_scheduler_early_ses_sweep_failed")
         alert_stuck_transactional_messages()
         check_transactional_health()
         check_ses_delivery_gap()

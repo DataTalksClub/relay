@@ -1065,8 +1065,42 @@ def apply_transactional_message_update(message, notification_type, occurred_at, 
 RECONCILE_LOOKBACK_DAYS = 7
 RECONCILE_MAX_EVENTS = 5000
 
+# Bounded DB waits for the early-SES sweep (scheduler only, never the sender).
+# Per-event work runs in its own short transaction with a lock_timeout so a
+# contended EmailEvent/recipient row fails fast instead of pinning the
+# scheduler pass or the sender; the cursor still advances and the row is
+# retried on the next full cycle. The candidate scan is capped with a
+# statement_timeout so a 6M-row table cannot stall the 15s scheduler pass.
+# Tunable via Django settings; defaults keep the scope to these functions.
+def _reconcile_lock_timeout_ms():
+    try:
+        return max(100, int(getattr(settings, "RELAY_SES_RECONCILE_LOCK_TIMEOUT_MS", 2000)))
+    except (TypeError, ValueError):
+        return 2000
 
-def reconcile_uncorrelated_ses_events(campaign_id=None):
+
+def _reconcile_statement_timeout_ms():
+    try:
+        return max(1000, int(getattr(settings, "RELAY_SES_RECONCILE_STATEMENT_TIMEOUT_MS", 15000)))
+    except (TypeError, ValueError):
+        return 15000
+
+
+def _apply_reconcile_timeouts():
+    """Apply transaction-local PG timeouts; must run inside a transaction.
+
+    No-op on other backends (tests run SQLite). On PostgreSQL ``SET LOCAL``
+    scopes both timeouts to the current transaction, so neither the sender
+    pool nor later scheduler work is affected.
+    """
+    if connection.vendor != "postgresql":
+        return
+    with connection.cursor() as cursor:
+        cursor.execute(f"SET LOCAL lock_timeout = {_reconcile_lock_timeout_ms()}")
+        cursor.execute(f"SET LOCAL statement_timeout = {_reconcile_statement_timeout_ms()}")
+
+
+def reconcile_uncorrelated_ses_events(campaign_id=None, *, limit=None, after_id=None, time_budget_seconds=None):
     """Correlate stored-uncorrelated SES events whose message id is now committed.
 
     A webhook can reach us before the sender commits ses_message_id; it is
@@ -1074,11 +1108,34 @@ def reconcile_uncorrelated_ses_events(campaign_id=None):
     correlated under its own row lock and only if it is still uncorrelated, so
     its status/counter effects are applied exactly once even with concurrent
     reconcilers. Returns counts; everything is logged.
+
+    Fairness/bounds (early-SES recovery): ``after_id`` is a cursor — only rows
+    with ``pk > after_id`` are considered, ordered by id. Callers rotate the
+    cursor across passes (see ``send_reconcile.reconcile_early_ses_events``)
+    so a block of old unmatchable misses can never starve later candidates:
+    the cursor always advances past what was scanned, and a full cycle ends
+    with ``has_more=False``. ``limit`` caps events scanned per pass;
+    ``time_budget_seconds`` stops the pass early without failing. Ambiguous
+    message ids (zero or several owners) are skipped, never forced.
+
+    DB waits are bounded on PostgreSQL via transaction-local timeouts
+    (``_apply_reconcile_timeouts``): the candidate scan, each per-event
+    transaction, and each provider-count refresh. The refresh tail also
+    respects ``time_budget_seconds``: once the budget is depleted no new
+    refresh starts, and unattempted ids join ``pending_refresh``. A refresh
+    that is skipped or fails (timeout or otherwise) is returned in
+    ``pending_refresh`` for a bounded retry by the caller. The pending
+    carry-over is best-effort — a cache reset drops it, which only defers
+    the repair: counts are always recomputed from recipient rows, so a
+    dropped carry-over never corrupts them.
     """
+    scan_started = monotonic()
+    per_event_ms: list[float] = []
+    now = timezone.now()
     events = EmailEvent.objects.filter(
         campaign_recipient__isnull=True,
         transactional_message__isnull=True,
-        created_at__gte=timezone.now() - timedelta(days=RECONCILE_LOOKBACK_DAYS),
+        created_at__gte=now - timedelta(days=RECONCILE_LOOKBACK_DAYS),
     ).exclude(provider_event_id="").exclude(metadata__ses_message_id__isnull=True).exclude(metadata__ses_message_id="")
     if campaign_id is not None:
         message_ids = list(
@@ -1086,18 +1143,42 @@ def reconcile_uncorrelated_ses_events(campaign_id=None):
             .values_list("ses_message_id", flat=True)
         )
         events = events.filter(metadata__ses_message_id__in=message_ids)
-    candidate_ids = list(events.order_by("id").values_list("pk", flat=True)[:RECONCILE_MAX_EVENTS])
-    result = {"candidates": len(candidate_ids), "reconciled": 0, "still_uncorrelated": 0, "errors": 0}
+    if after_id is not None:
+        events = events.filter(pk__gt=after_id)
+    batch_limit = RECONCILE_MAX_EVENTS if limit is None else max(1, int(limit))
+    with transaction.atomic():
+        _apply_reconcile_timeouts()
+        rows = list(events.order_by("id").values_list("pk", "created_at")[:batch_limit + 1])
+    has_more = len(rows) > batch_limit
+    candidate_rows = rows[:batch_limit]
+    candidate_ids = [pk for pk, _ in candidate_rows]
+    oldest_age_seconds = max(0.0, (now - min(created for _, created in candidate_rows)).total_seconds()) if candidate_rows else 0.0
+    result = {"candidates": len(candidate_ids), "reconciled": 0, "still_uncorrelated": 0, "errors": 0,
+              "skipped_ambiguous": 0, "last_id": after_id, "pending_refresh": [],
+              "has_more": has_more, "oldest_age_seconds": round(oldest_age_seconds, 1)}
     campaign_ids = set()
     for event_id in candidate_ids:
+        if time_budget_seconds is not None and (monotonic() - scan_started) >= time_budget_seconds:
+            # Cutoff BEFORE attempting this row: last_id covers only attempted
+            # rows, so the next cursor pass resumes here — nothing is skipped.
+            result["has_more"] = True
+            break
+        started = monotonic()
+        # Attempted from here on: advance the cursor past this row even if the
+        # row turns out already-correlated, ambiguous, or erroring, so a later
+        # pass never re-scans it in the same cycle. On budget cutoff (above)
+        # last_id stays behind — the next pass resumes at the unattempted row.
+        result["last_id"] = event_id
         try:
             with transaction.atomic():
+                _apply_reconcile_timeouts()
                 event = EmailEvent.objects.select_for_update().get(pk=event_id)
                 if event.campaign_recipient_id or event.transactional_message_id:
                     continue  # another reconciler or the webhook path got it first
                 source = correlate_ses_message(event.metadata.get("ses_message_id", ""))
                 if source is None:
                     result["still_uncorrelated"] += 1
+                    result["skipped_ambiguous"] += 1
                     continue
                 notification_type = event.metadata.get("notification_type", "")
                 payload = {"notification_type": notification_type, "metadata": event.metadata,
@@ -1124,12 +1205,32 @@ def reconcile_uncorrelated_ses_events(campaign_id=None):
         except Exception:  # noqa: BLE001 - logged loudly; other events continue
             result["errors"] += 1
             logger.exception("ses_reconcile_event_failed event_id=%s", event_id)
-    for refresh_id in campaign_ids:
+        finally:
+            per_event_ms.append((monotonic() - started) * 1000.0)
+    ordered_refresh = sorted(campaign_ids)
+    for index, refresh_id in enumerate(ordered_refresh):
+        if time_budget_seconds is not None and (monotonic() - scan_started) >= time_budget_seconds:
+            # Budget depleted: never start a new refresh after cutoff — 500
+            # campaigns x statement timeout would pin the scheduler pass for
+            # hours. Unattempted ids join pending_refresh for bounded retry.
+            result["pending_refresh"].extend(ordered_refresh[index:])
+            break
         try:
-            refresh_campaign_provider_counts(refresh_id)
-        except Exception:  # noqa: BLE001
+            with transaction.atomic():
+                _apply_reconcile_timeouts()
+                refresh_campaign_provider_counts(refresh_id)
+        except Exception:  # noqa: BLE001 - the id is returned in
+            # pending_refresh so the sweep retries it (bounded); leftovers
+            # ride the best-effort pending cache to the next pass.
             result["errors"] += 1
+            result["pending_refresh"].append(refresh_id)
             logger.exception("ses_reconcile_refresh_failed campaign_id=%s", refresh_id)
+    result["scan_ms"] = round((monotonic() - scan_started) * 1000.0, 1)
+    if per_event_ms:
+        ordered = sorted(per_event_ms)
+        result["p95_event_ms"] = round(ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))], 2)
+    else:
+        result["p95_event_ms"] = 0.0
     if result["candidates"]:  # quiet when there is nothing to reconcile
         log = logger.warning if result["errors"] or result["still_uncorrelated"] else logger.info
         log("ses_reconcile campaign_id=%s %s", campaign_id, result)

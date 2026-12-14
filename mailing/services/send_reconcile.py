@@ -11,8 +11,10 @@ import hashlib
 import logging
 import uuid
 from datetime import datetime, timedelta
+from time import monotonic, time
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count
 from django.utils import timezone
@@ -34,6 +36,24 @@ EVENT_BEFORE_CLAIM_SLACK = timedelta(seconds=120)
 EVENT_AFTER_CLAIM_SLACK = timedelta(minutes=5)
 MATCHABLE_EVENT_TYPES = ("send", "delivery", "delivery_delay", "bounce", "complaint", "open", "click")
 UNKNOWN_LIST_LIMIT = 500
+
+# Independent early-SES sweep: bounded passes outside sender transactions.
+# The scheduler runs this every pass regardless of UNKNOWN rows (normal sends
+# can strand early SES events with no UNKNOWN and no finalization). Budget
+# keeps a 15s scheduler pass safe; the cursor rotates across passes so old
+# misses never starve later candidates. When a full cycle finds nothing new
+# to reconcile, further passes cool down instead of re-scanning permanent
+# misses every 15s (new arrivals grow the backlog and re-arm the sweep).
+EARLY_SWEEP_DEFAULT_LIMIT = 500
+EARLY_SWEEP_DEFAULT_TIME_BUDGET_SECONDS = 10.0
+EARLY_SWEEP_CURSOR_CACHE_KEY = "ses-early-reconcile-cursor"
+EARLY_SWEEP_IDLE_CACHE_KEY = "ses-early-reconcile-idle"
+EARLY_SWEEP_IDLE_COOLDOWN_SECONDS = 300.0
+EARLY_SWEEP_MAX_CYCLES_PER_PASS = 8
+# Repairs that missed their refresh (timeout or error) are retried boundedly
+# and carried to the next pass; capped so the tail cannot grow the pass.
+EARLY_SWEEP_PENDING_CACHE_KEY = "ses-early-reconcile-pending"
+EARLY_SWEEP_PENDING_MAX_IDS = 200
 
 
 class ResendNotConfirmed(ApiValidationError):
@@ -178,6 +198,207 @@ def reconcile_unknown_recipients(*, limit=200):
         ):
             refresh_campaign_send_counts(campaign_id)
     return finalized
+
+
+def reconcile_early_ses_events(*, limit=EARLY_SWEEP_DEFAULT_LIMIT,
+                                time_budget_seconds=EARLY_SWEEP_DEFAULT_TIME_BUDGET_SECONDS,
+                                after_id=None, max_cycles=EARLY_SWEEP_MAX_CYCLES_PER_PASS):
+    """Independent, fair, bounded early-SES recovery pass (scheduler, never the sender).
+
+    Recovers SES events that arrived before the sender committed
+    ``ses_message_id`` — including normal SENT sends with no UNKNOWN row and
+    no successful finalization. Runs outside sender transactions: each event
+    is correlated under its own row lock, ambiguous ids are skipped, and
+    concurrent retries are harmless (second claimer sees the row already
+    correlated and does nothing).
+
+    Fairness: ``after_id`` cursor pagination rotates across passes so 5,000
+    old unmatchable misses can never starve later candidates; a full cycle
+    ends with ``has_more=False`` and zero eligible stranded events.
+    Suppression (hard-bounce/complaint marks) and client/CMP callbacks keep
+    the webhook path semantics via ``apply_correlated_updates``.
+
+    Every DB wait is bounded on PostgreSQL (transaction-local lock and
+    statement timeouts): candidate scan, backlog count, each per-event
+    transaction, and each provider-count refresh — the refresh tail also
+    stops starting new refreshes once the time budget is depleted.
+    A refresh that is skipped or fails is retried within the remaining
+    budget and otherwise carried to the next pass via the pending cache.
+    That carry-over is best-effort (a cache reset drops it, which only
+    defers the repair — counts are a pure function of recipient rows and
+    are recomputed by the next refresh).
+
+    Returns a metrics dict: reconciled, candidates, still_uncorrelated,
+    errors, passes, sweep_ms, oldest_age_seconds, p95_event_ms, backlog,
+    pending_refresh.
+    """
+    from mailing.services.ses_webhooks import reconcile_uncorrelated_ses_events  # noqa: PLC0415 - import cycle
+
+    def _refresh_bounded(campaign_id):
+        """One bounded provider-count refresh; True on success, False retained."""
+        from mailing.services.ses_webhooks import (  # noqa: PLC0415 - import cycle
+            _apply_reconcile_timeouts,
+            refresh_campaign_provider_counts,
+        )
+
+        try:
+            with transaction.atomic():
+                _apply_reconcile_timeouts()
+                refresh_campaign_provider_counts(campaign_id)
+        except Exception:  # noqa: BLE001 - caller keeps the id in pending
+            logger.exception("ses_early_sweep_refresh_failed campaign_id=%s", campaign_id)
+            return False
+        return True
+
+    def _remaining_budget():
+        if time_budget_seconds is None:
+            return None
+        return time_budget_seconds - (monotonic() - started)
+
+    def _uncorrelated_backlog():
+        from mailing.services.ses_webhooks import (  # noqa: PLC0415 - import cycle
+            RECONCILE_LOOKBACK_DAYS,
+            _apply_reconcile_timeouts,
+        )
+
+        try:
+            with transaction.atomic():
+                _apply_reconcile_timeouts()
+                return EmailEvent.objects.filter(
+                    campaign_recipient__isnull=True, transactional_message__isnull=True,
+                    created_at__gte=timezone.now() - timedelta(days=RECONCILE_LOOKBACK_DAYS),
+                ).exclude(provider_event_id="").exclude(metadata__ses_message_id__isnull=True).exclude(
+                    metadata__ses_message_id="").count()
+        except Exception:  # noqa: BLE001 - metrics only
+            return -1
+
+    started = monotonic()
+    total = {"reconciled": 0, "candidates": 0, "still_uncorrelated": 0, "errors": 0,
+             "skipped_ambiguous": 0, "passes": 0, "oldest_age_seconds": 0.0, "p95_event_ms": 0.0,
+             "skipped_idle": False, "pending_refresh": 0}
+    pending_ids: set[int] = set()
+    # Fresh scheduler cycle only: if the last full cycle reconciled nothing
+    # and the backlog has not grown since, cool down instead of re-scanning
+    # permanent misses every pass. New arrivals grow the backlog and re-arm.
+    if after_id is None:
+        backlog_now = _uncorrelated_backlog()
+        total["backlog"] = backlog_now
+        try:
+            idle = cache.get(EARLY_SWEEP_IDLE_CACHE_KEY)
+        except Exception:  # noqa: BLE001 - cache loss just runs the sweep
+            idle = None
+        if (isinstance(idle, dict) and backlog_now >= 0
+                and backlog_now <= idle.get("backlog", -1)
+                and time() - idle.get("at", 0) < EARLY_SWEEP_IDLE_COOLDOWN_SECONDS):
+            total["has_more"] = False
+            total["sweep_ms"] = round((monotonic() - started) * 1000.0, 1)
+            logger.debug("ses_early_sweep skipped_idle backlog=%s", backlog_now)
+            return total
+    cursor = after_id
+    if cursor is None:
+        try:
+            cached = cache.get(EARLY_SWEEP_CURSOR_CACHE_KEY)
+            cursor = int(cached) if cached is not None else None
+        except (TypeError, ValueError):
+            cursor = None
+    if after_id is None:
+        # Carry-over count repairs first: bounded, within this pass's budget.
+        try:
+            carried = cache.get(EARLY_SWEEP_PENDING_CACHE_KEY) or []
+            pending_ids.update(int(i) for i in carried[:EARLY_SWEEP_PENDING_MAX_IDS])
+        except (TypeError, ValueError):
+            pass
+        except Exception:  # noqa: BLE001 - cache loss just drops the carry-over
+            logger.exception("ses_early_sweep_pending_load_failed")
+    for pid in sorted(pending_ids):
+        remaining = _remaining_budget()
+        if remaining is not None and remaining <= 0:
+            break
+        if _refresh_bounded(pid):
+            pending_ids.discard(pid)
+        else:
+            total["errors"] += 1
+    p95_samples: list[float] = []
+    has_more = True
+    cycles = 0
+    while has_more and cycles < max(1, int(max_cycles)):
+        remaining = _remaining_budget()
+        if remaining is not None and remaining <= 0:
+            has_more = True
+            break
+        cycles += 1
+        try:
+            result = reconcile_uncorrelated_ses_events(
+                limit=limit, after_id=cursor,
+                time_budget_seconds=remaining,
+            )
+        except Exception:  # noqa: BLE001 - batch failure keeps the cursor; next pass retries
+            logger.exception("ses_early_sweep_batch_failed cursor=%s", cursor)
+            total["errors"] += 1
+            has_more = True
+            break
+        total["reconciled"] += result.get("reconciled", 0)
+        total["candidates"] += result.get("candidates", 0)
+        total["still_uncorrelated"] += result.get("still_uncorrelated", 0)
+        total["errors"] += result.get("errors", 0)
+        total["skipped_ambiguous"] += result.get("skipped_ambiguous", 0)
+        for pid in result.get("pending_refresh") or []:
+            try:
+                pending_ids.add(int(pid))
+            except (TypeError, ValueError):
+                continue
+        total["oldest_age_seconds"] = max(total["oldest_age_seconds"], result.get("oldest_age_seconds", 0.0))
+        if result.get("p95_event_ms"):
+            p95_samples.append(result["p95_event_ms"])
+        total["passes"] += 1
+        cursor = result.get("last_id", cursor)
+        has_more = bool(result.get("has_more"))
+        if not result.get("candidates"):
+            has_more = False
+            break
+        if time_budget_seconds is not None and (monotonic() - started) >= time_budget_seconds:
+            has_more = True
+            break
+    total["has_more"] = has_more
+    # Persist the rotation cursor only when the caller uses the shared
+    # scheduler cursor (explicit after_id callers manage their own).
+    if after_id is None:
+        try:
+            if has_more and cursor is not None:
+                cache.set(EARLY_SWEEP_CURSOR_CACHE_KEY, cursor, timeout=86400)
+            else:
+                cache.delete(EARLY_SWEEP_CURSOR_CACHE_KEY)
+                if total["reconciled"] == 0 and total["errors"] == 0 and not pending_ids:
+                    cache.set(
+                        EARLY_SWEEP_IDLE_CACHE_KEY,
+                        {"backlog": _uncorrelated_backlog(), "at": time()},
+                        timeout=int(EARLY_SWEEP_IDLE_COOLDOWN_SECONDS) + 60,
+                    )
+                else:
+                    cache.delete(EARLY_SWEEP_IDLE_CACHE_KEY)
+            if pending_ids:
+                cache.set(
+                    EARLY_SWEEP_PENDING_CACHE_KEY,
+                    sorted(pending_ids)[:EARLY_SWEEP_PENDING_MAX_IDS], timeout=86400,
+                )
+            else:
+                cache.delete(EARLY_SWEEP_PENDING_CACHE_KEY)
+        except Exception:  # noqa: BLE001 - cache loss only restarts rotation at 0
+            logger.exception("ses_early_sweep_cursor_store_failed")
+    total["pending_refresh"] = len(pending_ids)
+    total["sweep_ms"] = round((monotonic() - started) * 1000.0, 1)
+    if p95_samples:
+        total["p95_event_ms"] = max(p95_samples)
+    if "backlog" not in total:
+        total["backlog"] = _uncorrelated_backlog()
+    logger.info(
+        "ses_early_sweep reconciled=%d candidates=%d still=%d errors=%d passes=%d sweep_ms=%.1f "
+        "oldest_age_s=%.1f p95_event_ms=%.2f backlog=%s pending_refresh=%d has_more=%s",
+        total["reconciled"], total["candidates"], total["still_uncorrelated"], total["errors"],
+        total["passes"], total["sweep_ms"], total["oldest_age_seconds"], total["p95_event_ms"],
+        total["backlog"], total["pending_refresh"], has_more,
+    )
+    return total
 
 
 def unknown_recipients(campaign_id, *, limit=UNKNOWN_LIST_LIMIT):
