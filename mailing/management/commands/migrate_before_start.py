@@ -11,6 +11,11 @@ DATABASE_CONNECT_ATTEMPTS = 30
 DATABASE_CONNECT_RETRY_SECONDS = 2
 MIGRATION_LOCK_TIMEOUT_SECONDS = 5
 MIGRATION_LOCK_RETRY_ATTEMPTS = 3
+# Acquisition polls with non-blocking pg_try_advisory_lock so waiters sleep in
+# the app (no open DB wait for a sibling CONCURRENTLY build to wait on) and
+# never deadlock. Full empty-schema migrations take ~20s, so allow ~60s here;
+# DDL statement retries stay at MIGRATION_LOCK_RETRY_ATTEMPTS.
+MIGRATION_LOCK_ACQUIRE_ATTEMPTS = 30
 MIGRATION_LOCK_RETRY_SECONDS = 2
 TRANSIENT_CONNECTION_ERRORS = (
     "could not translate host name",
@@ -32,15 +37,26 @@ def _has_pending_migrations(connection):
 
 
 def _is_lock_timeout_error(exc):
+    """Retryable busy-lock errors: lock timeouts and deadlocks.
+
+    Two concurrent starters serialize on the session advisory lock. A
+    blocking ``pg_advisory_lock`` wait held an open virtual transaction that
+    a sibling's ``CREATE INDEX CONCURRENTLY`` (0068, CI run 49283500386:
+    process 83 CONCURRENTLY vs process 84 advisory-lock wait) must wait for,
+    which deadlocks. Acquisition now polls with non-blocking
+    ``pg_try_advisory_lock`` so waiters never block in the database, and any
+    residual deadlock (40P01) is retried as a busy lock like 55P03.
+    """
     seen = set()
     current = exc
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         diag = getattr(current, "diag", None)
         sqlstate = getattr(diag, "sqlstate", None) or getattr(current, "pgcode", None)
-        if sqlstate == "55P03":
+        if sqlstate in ("55P03", "40P01"):
             return True
-        if "lock timeout" in str(current).lower():
+        message = str(current).lower()
+        if "lock timeout" in message or "deadlock detected" in message:
             return True
         current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
     return False
@@ -71,21 +87,42 @@ def _apply_migrations_with_retry(connection, stdout, *, verbosity, output_stream
 
 
 def _acquire_migration_lock_with_retry(connection, stdout):
-    for attempt in range(1, MIGRATION_LOCK_RETRY_ATTEMPTS + 1):
+    # Non-blocking poll: a blocking pg_advisory_lock wait holds a virtual
+    # transaction open, and CREATE INDEX CONCURRENTLY waits for every open
+    # transaction, deadlocking the holder against the waiter (CI 49283500386).
+    # pg_try_advisory_lock returns immediately so waiters hold no DB wait.
+    for attempt in range(1, MIGRATION_LOCK_ACQUIRE_ATTEMPTS + 1):
         try:
             with connection.cursor() as cursor:
                 cursor.execute(f"SET lock_timeout = '{MIGRATION_LOCK_TIMEOUT_SECONDS}s'")
-                cursor.execute("SELECT pg_advisory_lock(%s)", [MIGRATION_LOCK_ID])
-            return
+                cursor.execute("SELECT pg_try_advisory_lock(%s)", [MIGRATION_LOCK_ID])
+                row = cursor.fetchone()
+                locked = bool(row[0]) if row else False
+            if locked:
+                return
+            if attempt == MIGRATION_LOCK_ACQUIRE_ATTEMPTS:
+                raise MigrationLockTimeoutError(
+                    f"Migration lock remained busy after {MIGRATION_LOCK_ACQUIRE_ATTEMPTS} attempts."
+                ) from None
+            stdout.write(
+                f"Migration lock is busy; retrying ({attempt}/{MIGRATION_LOCK_ACQUIRE_ATTEMPTS})."
+            )
+            time.sleep(MIGRATION_LOCK_RETRY_SECONDS)
         except DatabaseError as exc:
             if not _is_lock_timeout_error(exc):
                 raise
-            if attempt == MIGRATION_LOCK_RETRY_ATTEMPTS:
+            # Clear any aborted transaction so the next poll starts idle and a
+            # sibling CONCURRENTLY build never waits on this waiter.
+            try:
+                connection.rollback()
+            except Exception:
+                pass
+            if attempt == MIGRATION_LOCK_ACQUIRE_ATTEMPTS:
                 raise MigrationLockTimeoutError(
-                    f"Migration lock remained busy after {MIGRATION_LOCK_RETRY_ATTEMPTS} attempts."
+                    f"Migration lock remained busy after {MIGRATION_LOCK_ACQUIRE_ATTEMPTS} attempts."
                 ) from None
             stdout.write(
-                f"Migration lock is busy; retrying ({attempt}/{MIGRATION_LOCK_RETRY_ATTEMPTS})."
+                f"Migration lock is busy; retrying ({attempt}/{MIGRATION_LOCK_ACQUIRE_ATTEMPTS})."
             )
             time.sleep(MIGRATION_LOCK_RETRY_SECONDS)
 

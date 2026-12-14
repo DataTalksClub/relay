@@ -3,41 +3,49 @@
 The webhook reconciler scans ``email_events`` for
 ``campaign_recipient_id IS NULL AND transactional_message_id IS NULL AND
 metadata->>'ses_message_id' IN (...)`` over ~6.2M rows / 8.5 GB with no
-index. A plain CREATE INDEX would take a SHARE lock blocking event writes
-for minutes on the big table, so this builds CONCURRENTLY (no blocking
-writes, safe to run beside a send).
+index.
 
-PROD PROCEDURE (must precede the deploy that enables this index):
-1. Fresh ``pg_dump -Fc`` of the prod database.
-2. Copy the dump to S3 (versioned bucket, retain the key in the deploy log).
-3. Verified test restore into a scratch database (pg_restore + row counts on
-   email_events / campaign_recipients) before running this migration.
-4. Run this migration alone while NO campaign is SENDING (it takes no blocking
-   locks, but the deploy itself must still be zero-downtime and must not run
-   mid-send).
-
-NOT via migrate_before_start: containers serialize on a session advisory
-lock, and CREATE INDEX CONCURRENTLY waits for every open transaction —
-including a sibling container's lock wait — which deadlocks (see 0060).
-Run ``manage.py migrate mailing 0068`` manually once, after the backup above.
-Safe to re-run: IF NOT EXISTS / DROP IF EXISTS.
+Not CONCURRENTLY: containers start together and run migrate_before_start,
+which serializes them on a session advisory lock. CREATE INDEX CONCURRENTLY
+waits for every open transaction — including a sibling container's
+transaction blocked on that advisory lock — which deadlocks. CI run
+49283500386 hit exactly this: process 83 ran CONCURRENTLY while holding the
+advisory lock and process 84 blocked on SELECT pg_advisory_lock, and
+Postgres reported deadlock (advisory ExclusiveLock vs virtual-transaction
+ShareLock). The startup gate now polls with pg_try_advisory_lock so waiters
+never block in the database, and deadlocks are retried as busy locks, but
+the index itself stays transactional like 0060: a plain build takes a SHARE
+lock (event writes wait, they do not fail) and rolls back cleanly with the
+migration transaction. Prefer running while NO campaign is SENDING on a
+large table; safe to re-run via IF NOT EXISTS.
 """
 
 from django.db import migrations
 
 INDEX_NAME = "email_evt_uncorr_ses_msg_idx"
 INDEX_SQL = (
-    f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {INDEX_NAME} "
+    f"CREATE INDEX IF NOT EXISTS {INDEX_NAME} "
     "ON email_events ((metadata->>'ses_message_id')) "
     "WHERE campaign_recipient_id IS NULL AND transactional_message_id IS NULL"
 )
-DROP_SQL = f"DROP INDEX CONCURRENTLY IF EXISTS {INDEX_NAME}"
+DROP_SQL = f"DROP INDEX IF EXISTS {INDEX_NAME}"
 
 
 def create_index(apps, schema_editor):
     if schema_editor.connection.vendor != "postgresql":
         return
     with schema_editor.connection.cursor() as cursor:
+        # A failed earlier CONCURRENTLY build leaves an INVALID index behind;
+        # drop it so IF NOT EXISTS does not keep the broken one.
+        cursor.execute(
+            """
+            SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+            WHERE c.relname = %s AND NOT i.indisvalid
+            """,
+            [INDEX_NAME],
+        )
+        if cursor.fetchone():
+            cursor.execute(f"DROP INDEX IF EXISTS {INDEX_NAME}")
         cursor.execute(INDEX_SQL)
         cursor.execute("ANALYZE email_events")
 
@@ -50,9 +58,6 @@ def drop_index(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-    # CONCURRENTLY cannot run inside a transaction.
-    atomic = False
-
     dependencies = [
         ("mailing", "0067_emailevent_created_id_idx"),
     ]

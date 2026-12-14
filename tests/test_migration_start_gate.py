@@ -26,6 +26,7 @@ def _pending_executor():
 def test_postgresql_gate_serializes_migrations_and_releases_lock(fails):
     connection = MagicMock(vendor="postgresql")
     cursor = connection.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = (True,)
     events = []
     cursor.execute.side_effect = lambda sql, params=None: events.append((sql, params))
     executor = _pending_executor()
@@ -48,7 +49,7 @@ def test_postgresql_gate_serializes_migrations_and_releases_lock(fails):
 
     assert events == [
         ("SET lock_timeout = '5s'", None),
-        ("SELECT pg_advisory_lock(%s)", [MIGRATION_LOCK_ID]),
+        ("SELECT pg_try_advisory_lock(%s)", [MIGRATION_LOCK_ID]),
         ("SET lock_timeout = '5s'", None),
         (("migrate",), {"interactive": False, "verbosity": 1}),
         ("SELECT pg_advisory_unlock(%s)", [MIGRATION_LOCK_ID]),
@@ -85,11 +86,12 @@ def test_postgresql_gate_skips_lock_when_schema_is_current():
 def test_migration_lock_timeout_retries_acquisition():
     connection = MagicMock(vendor="postgresql")
     cursor = connection.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = (True,)
     advisory_attempts = 0
 
     def execute(sql, params=None):
         nonlocal advisory_attempts
-        if sql == "SELECT pg_advisory_lock(%s)":
+        if sql == "SELECT pg_try_advisory_lock(%s)":
             advisory_attempts += 1
             if advisory_attempts == 1:
                 raise OperationalError("canceling statement due to lock timeout")
