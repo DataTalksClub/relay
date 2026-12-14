@@ -1418,22 +1418,27 @@ _OPEN_CAMPAIGN_STATUSES = {CampaignStatus.QUEUED, CampaignStatus.SENDING, Campai
 
 
 def _increment_campaign_send_counts(campaign_id, sent_delta, failed_delta):
-    """Fast per-batch counter bump: one conditional UPDATE, no COUNT(*), no status scan.
+    """Fast per-batch counter bump: one UPDATE plus one indexed EXISTS, no COUNT(*).
 
     AC2: the old per-batch full recount (COUNT sent_at + COUNT failed +
     EXISTS unfinished over 130k rows) ran inside every batch task and held
     each worker ~50 s past its last SES call. The hot path now only bumps
-    the totals; exact totals and the QUEUED/SENDING->SENT/FAILED transition
-    are settled by refresh_campaign_send_counts from the scheduler
-    (expire_stale_claims / reconcile_unknown_recipients) and operator views.
+    the totals; the exact full recount runs only for the batch that drains
+    the campaign (no PENDING/SENDING rows left), exactly once per send.
     """
     now = timezone.now()
     update = {"updated_at": now}
     if sent_delta:
         update["sent_count"] = F("sent_count") + sent_delta
     # failed_count is not a Campaign field; FAILED rows are settled by the
-    # periodic full recount. Keep the row touch cheap and lock-free.
+    # full recount below. Keep the row touch cheap and lock-free.
     Campaign.objects.filter(pk=campaign_id, status__in=_OPEN_CAMPAIGN_STATUSES).update(**update)
+    if CampaignRecipient.objects.filter(
+        campaign_id=campaign_id,
+        status__in=[CampaignRecipientStatus.PENDING, CampaignRecipientStatus.SENDING],
+    ).exists():
+        return
+    refresh_campaign_send_counts(campaign_id)
 
 
 def refresh_campaign_send_counts(campaign_id):

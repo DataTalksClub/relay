@@ -549,19 +549,21 @@ CAMPAIGN_MIN_BATCH_SIZE = int_env("RELAY_CAMPAIGN_MIN_BATCH_SIZE", default=50)
 # Send-now campaigns with more candidate contacts than this are queued by the
 # scheduler instead of inside the web request (statement/CLI timeouts).
 CAMPAIGN_SYNC_QUEUE_MAX_RECIPIENTS = int_env("RELAY_CAMPAIGN_SYNC_QUEUE_MAX_RECIPIENTS", default=10000)
-# SES calls in flight per batch worker. Driven by the single speed knob above:
-# the default is derived from CAMPAIGN_SEND_RATE_PER_SECOND so one setting
-# controls both the limiter budget and the sender concurrency. An explicit
-# RELAY_CAMPAIGN_SEND_CONCURRENCY still wins upward, but it can never drag the
-# workers below what the configured rate needs (a stale CONCURRENCY=32 export
-# must not cap a 220/s send). Measured (fake SES, 240 ms/call,
+# SES calls in flight per batch worker. The default derives from the single
+# speed knob above so one setting controls both the limiter budget and the
+# sender concurrency (8 prod workers share the budget; one thread sustains
+# ~1/s at ~1 s per SES call worst case, so the default is at least rate/8).
+# An explicit RELAY_CAMPAIGN_SEND_CONCURRENCY always wins (tests serialize
+# with 1; an operator may raise it); prod deploy files deliberately do not
+# set it, so the knob drives. The retired RELAY_SES_MAX_SEND_RATE stays
+# ignored. Measured (fake SES, 240 ms/call,
 # limiter off, pool 6): 16 threads x chunk 5 -> ~56/s per process,
 # 22 x chunk 20 -> ~79/s, 24 x chunk 20 -> ~81/s, 32 x chunk 20 -> ~107/s.
 # SendBulkEmail was rejected: every message is personalized MIME (per-recipient
 # tracking tokens, merge vars, List-Unsubscribe headers), so a bulk call would
 # still render per recipient while forcing a rewrite of per-recipient error
 # classification and duplicate guards. Raising concurrency keeps identical
-# delivery semantics. Prod runs 8 campaign workers x 32 (~256 in flight),
+# delivery semantics. Prod runs 8 campaign workers x ~28 (~224 in flight),
 # which covers the 220/s account budget at ~500 ms per SES call (Weekly #306
 # load proofs 358/359 held ~130/s at 8x25/pool 3; pool queueing and claim
 # commits were the remaining per-email cost).
@@ -570,9 +572,7 @@ _CAMPAIGN_SEND_CONCURRENCY_ENV = int_env("RELAY_CAMPAIGN_SEND_CONCURRENCY", defa
 # per SES call worst case, so need at least rate/8 threads each (min 16, max 64).
 _CAMPAIGN_CONCURRENCY_FOR_RATE = max(16, min(64, -(-int(CAMPAIGN_SEND_RATE_PER_SECOND) // 8)))
 CAMPAIGN_SEND_CONCURRENCY = (
-    max(_CAMPAIGN_SEND_CONCURRENCY_ENV, _CAMPAIGN_CONCURRENCY_FOR_RATE)
-    if _CAMPAIGN_SEND_CONCURRENCY_ENV
-    else _CAMPAIGN_CONCURRENCY_FOR_RATE
+    _CAMPAIGN_SEND_CONCURRENCY_ENV if _CAMPAIGN_SEND_CONCURRENCY_ENV else _CAMPAIGN_CONCURRENCY_FOR_RATE
 )
 # Claim-send-finalize (mailing.services.campaign_sender): rows claimed per UPDATE, how long a
 # SENDING claim may live before it becomes UNKNOWN, and how long a SIGTERM drain waits for

@@ -145,7 +145,8 @@ def test_production_worker_heartbeats_and_resource_budget():
         assert service["mem_limit"] == ("1g" if name.startswith("campaign-worker") else "512m")
         if name.startswith("campaign-worker"):
             assert service["environment"]["RELAY_DB_POOL_MAX_SIZE"] == "6"
-            assert service["environment"]["RELAY_CAMPAIGN_SEND_CONCURRENCY"] == "32"
+            # Single speed knob drives: no per-worker concurrency override.
+            assert "RELAY_CAMPAIGN_SEND_CONCURRENCY" not in service["environment"]
         probe = " ".join(service["healthcheck"]["test"])
         assert "stat -c %Y /tmp/relay-db-heartbeat" in probe
         assert "worker_healthcheck" not in probe

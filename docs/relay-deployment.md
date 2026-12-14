@@ -433,7 +433,8 @@ stop before their next SES call, within one in-flight call):
 
 ## Campaign capacity and PostgreSQL headroom
 
-The eight campaign workers each have 1 CPU / 1 GiB, 32 sender threads and a
+The eight campaign workers each have 1 CPU / 1 GiB, ~28 sender threads (derived
+from the 220/s knob) and a
 process-wide psycopg pool capped at **six PostgreSQL sockets**, including the
 main worker and task heartbeat. Sender threads return their checkout before
 SES network calls and limiter sleeps. This caps all eight workers at 48

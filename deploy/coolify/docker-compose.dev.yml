@@ -81,7 +81,7 @@ services:
     mem_limit: 1g
     environment:
       RELAY_DB_POOL_MAX_SIZE: "6"
-      RELAY_CAMPAIGN_SEND_CONCURRENCY: "32"
+    # No RELAY_CAMPAIGN_SEND_CONCURRENCY: the single speed knob drives.
     # One DEV consumer; use three for the deployment-scale load proof.
     # The SES limiter is shared across all processes.
     command: ["python", "manage.py", "db_worker", "--queue-name", "campaign", "--interval", "1"]

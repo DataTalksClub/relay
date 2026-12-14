@@ -91,25 +91,41 @@ def test_owner_and_simulator_addresses_go_first():
 
 
 def test_no_per_batch_full_recount(monkeypatch):
-    """send_campaign_batch must not run the full COUNT(*) recount per batch."""
+    """The full COUNT(*) recount runs once per send, not once per batch (AC2).
+
+    A partial batch (recipients still PENDING/SENDING) must settle with only
+    the cheap incremental bump; the exact recount fires for the batch that
+    drains the campaign.
+    """
     campaign, recipients = _make_campaign([f"u{i}@example.com" for i in range(5)], tag="ac-norecount")
-    payload = {
-        "campaign_id": campaign.id,
-        "batch_id": "campaign-ac-batch-0001",
-        "campaign_recipient_ids": [r.id for r in recipients],
-    }
-
-    def _forbidden(*args, **kwargs):
-        raise AssertionError("per-batch full recount must not run (AC2)")
-
-    monkeypatch.setattr(sender, "refresh_campaign_send_counts", _forbidden)
-    monkeypatch.setattr(sender, "_reconcile_early_webhooks", lambda *a, **k: None)
+    calls = []
+    real_refresh = sender.refresh_campaign_send_counts
+    monkeypatch.setattr(sender, "refresh_campaign_send_counts", lambda *a, **k: (calls.append(a), real_refresh(*a, **k))[1])
     ses = FaultSes(latency=0.0)
     with override_settings(SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND=0, CAMPAIGN_SEND_CONCURRENCY=2):
-        result = sender.send_campaign_batch(payload, ses_client=ses)
-    assert result.sent_count == 5
+        partial = sender.send_campaign_batch(
+            {
+                "campaign_id": campaign.id,
+                "batch_id": "campaign-ac-batch-0001",
+                "campaign_recipient_ids": [r.id for r in recipients[:3]],
+            },
+            ses_client=ses,
+        )
+        assert partial.sent_count == 3
+        assert calls == [], "partial batch must not run the full recount"
+        rest = sender.send_campaign_batch(
+            {
+                "campaign_id": campaign.id,
+                "batch_id": "campaign-ac-batch-0002",
+                "campaign_recipient_ids": [r.id for r in recipients[3:]],
+            },
+            ses_client=ses,
+        )
+        assert rest.sent_count == 2
+        assert len(calls) == 1, "draining batch settles exact totals once"
     campaign.refresh_from_db()
-    assert campaign.sent_count >= 5
+    assert campaign.sent_count == 5
+    assert campaign.status == "sent"
 
 
 def test_resume_keeps_owner_first():
