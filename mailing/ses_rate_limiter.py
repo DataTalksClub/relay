@@ -73,7 +73,7 @@ ACCOUNT_QUOTA_CACHE_SECONDS = 300.0
 # Short-lived in-process bulk token lease to avoid per-message Postgres row
 # contention across high-concurrency sender threads while preserving the global
 # Postgres budget, transactional reserve, and AIMD throttling feedback.
-# Lease sizing: at the 240/s account budget with 8 campaign workers, a 48-token
+# Lease sizing: at the 220/s account budget with 8 campaign workers, a 48-token
 # 1 s lease means each process hits the shared bucket row about twice a second
 # (~16 UPDATEs/s total) instead of on every message (~200/s); grants never
 # exceed the bucket refill, and a crashed process only loses its in-memory
