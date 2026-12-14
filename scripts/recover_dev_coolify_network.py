@@ -11,16 +11,17 @@ import yaml
 
 def repair_compose(raw_compose, previous_image):
     compose = yaml.safe_load(raw_compose)
-    if set(compose) != {"services"}:
-        raise ValueError("DEV recovery requires the previous unmodified network configuration")
+    networks = {"default": {}, "coolify": {"external": True}}
+    if set(compose) - {"services", "networks"} or compose.get("networks") not in (None, networks):
+        raise ValueError("Unexpected network configuration in the DEV template")
     services = compose["services"]
     if "relay-pgbouncer-dev" not in services or "web" not in services:
         raise ValueError("DEV recovery requires the preflighted PgBouncer stack")
     for service in services.values():
-        if service.get("image") != previous_image or "networks" in service:
+        if service.get("image") != previous_image or service.get("networks") not in (None, ["default", "coolify"]):
             raise ValueError("Unexpected image or network in the running DEV template")
         service["networks"] = ["default", "coolify"]
-    compose["networks"] = {"default": {}, "coolify": {"external": True}}
+    compose["networks"] = networks
     return yaml.safe_dump(compose, sort_keys=False)
 
 

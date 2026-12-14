@@ -60,11 +60,13 @@ def test_dev_network_recovery_preserves_the_preflighted_image_and_configuration(
         "relay-pgbouncer-dev": {"image": image, "environment": {"DATABASE_URL": "${DATABASE_URL}"}},
     }
     original = yaml.safe_dump({"services": services})
-    repaired = yaml.safe_load(repair_compose(original, image))
+    repaired_compose = repair_compose(original, image)
+    repaired = yaml.safe_load(repaired_compose)
     for service in repaired["services"].values():
         assert service.pop("networks") == ["default", "coolify"]
     assert repaired["services"] == services
     assert repaired["networks"] == {"default": {}, "coolify": {"external": True}}
+    assert repair_compose(repaired_compose, image) == repaired_compose
 
     with pytest.raises(ValueError, match="Unexpected image"):
         repair_compose(original, "ghcr.io/datatalksclub/relay:20261214-000000-0123456")

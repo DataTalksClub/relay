@@ -197,8 +197,7 @@ jobs:
           uv run --no-project --with pyyaml python scripts/recover_dev_coolify_network.py "$previous_image"
           for attempt in {1..30}; do
             sleep 10
-            bash scripts/run_runtime_verify.sh snapshot
-            if jq -e --arg image "$previous_image" '
+            if bash scripts/run_runtime_verify.sh snapshot && jq -e --arg image "$previous_image" '
                 any(.containers[]; .name == "web" and .image == $image and
                     .status == "running" and .health == "healthy")
               ' .tmp/relay-container-baseline.json >/dev/null; then
