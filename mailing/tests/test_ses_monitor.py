@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 from django.core.management import call_command
 from django.db import close_old_connections, connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django_tasks_db.models import DBTaskResult
 
@@ -825,6 +826,79 @@ def test_transport_pages_sqs_depth_lag_alert(settings, depth, threshold, expecte
         sqs_client=_transport_sqs(source_depth=depth),
     )
     assert [a['kind'] for a in alerts] == expected
+
+
+@pytest.mark.django_db
+def test_received_sns_notification_ids_single_scan_and_exact_mixed_cohort():
+    """One task-table scan must return the exact mixed single+batch cohort.
+
+    Covers: FAILED receipts still count, duplicates across shapes dedupe,
+    other-topic/non-dict/None-metadata/malformed/naive/empty evidence never
+    fills the gap, out-of-cohort stamps excluded, stale enqueued_at excluded
+    by the scan bound, late-enqueued in-cohort batches included.
+    """
+    now = timezone.now().replace(second=0, microsecond=0)
+    start = now - timedelta(minutes=30)
+    end = now - timedelta(minutes=2)
+    in_stamp = (end - timedelta(seconds=5)).isoformat()
+    out_stamp = (start - timedelta(seconds=1)).isoformat()
+
+    _sns_receipt("keep-single", in_stamp)
+    _sns_receipt("failed-single", in_stamp, status="FAILED")
+    _sns_receipt("old-single", out_stamp)
+    _sns_receipt("other-single", in_stamp, topic=SNS_TOPIC + "-other")
+    _sns_receipt("bad-single", "garbage")
+    _sns_receipt("naive-single", "2026-10-25T09:00:00")
+    stale = _sns_receipt("stale-enqueued-single", in_stamp)
+    DBTaskResult.objects.filter(pk=stale.pk).update(enqueued_at=start - timedelta(hours=1))
+
+    DBTaskResult.objects.create(
+        task_path="mailing.tasks.process_ses_webhook_batch",
+        queue_name="provider-events",
+        backend_name="default",
+        args_kwargs={
+            "args": [[
+                {"provider_event_id": "keep-single",  # dup across shapes
+                 "metadata": {"sns_topic_arn": SNS_TOPIC, "sns_timestamp": in_stamp}},
+                {"provider_event_id": "batch-new",
+                 "metadata": {"sns_topic_arn": SNS_TOPIC, "sns_timestamp": in_stamp}},
+                {"provider_event_id": "batch-other",
+                 "metadata": {"sns_topic_arn": SNS_TOPIC + "-other", "sns_timestamp": in_stamp}},
+                {"provider_event_id": "batch-bad",
+                 "metadata": {"sns_topic_arn": SNS_TOPIC, "sns_timestamp": "garbage"}},
+                {"provider_event_id": "batch-old",
+                 "metadata": {"sns_topic_arn": SNS_TOPIC, "sns_timestamp": out_stamp}},
+                {"provider_event_id": "batch-nometa", "metadata": None},
+                "not-a-dict",
+            ]],
+            "kwargs": {},
+        },
+        status="READY",
+        priority=0,
+        run_after=now,
+    )
+    late = DBTaskResult.objects.create(
+        task_path="mailing.tasks.process_ses_webhook_batch",
+        queue_name="provider-events",
+        backend_name="default",
+        args_kwargs={
+            "args": [[
+                {"provider_event_id": "late-batch",
+                 "metadata": {"sns_topic_arn": SNS_TOPIC, "sns_timestamp": in_stamp}},
+            ]],
+            "kwargs": {},
+        },
+        status="READY",
+        priority=0,
+        run_after=now,
+    )
+    DBTaskResult.objects.filter(pk=late.pk).update(enqueued_at=end + timedelta(seconds=10))
+
+    with CaptureQueriesContext(connection) as ctx:
+        ids = ses_monitor_module.received_sns_notification_ids(
+            "relay-production-ses-events", start, end)
+    assert len(ctx.captured_queries) == 1
+    assert ids == {"keep-single", "failed-single", "batch-new", "late-batch"}
 
 
 @pytest.mark.django_db

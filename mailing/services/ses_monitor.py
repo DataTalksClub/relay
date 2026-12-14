@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Exists, OuterRef
+from django.db.models import Case, Exists, F, JSONField, OuterRef, Q, When
 from django.db.models.fields.json import KT
 from django.db.models.functions import Coalesce
 from django.utils import timezone
@@ -211,18 +211,22 @@ def persisted_sns_notification_ids(topic_name, window_start, window_end):
     return _notification_ids(chain(events.iterator(), audits.iterator()), window_start, window_end)
 
 
+def _collect_notification_id(notification_ids, notification_id, raw, window_start, window_end):
+    try:
+        published_at = parse_datetime(raw) if isinstance(raw, str) else None
+    except ValueError:
+        published_at = None
+    # Missing/invalid publication evidence must never fill a real gap.
+    if not notification_id or published_at is None or timezone.is_naive(published_at):
+        return
+    if window_start <= published_at < window_end:
+        notification_ids.add(notification_id)
+
+
 def _notification_ids(rows, window_start, window_end):
     notification_ids = set()
     for notification_id, raw in rows:
-        try:
-            published_at = parse_datetime(raw) if isinstance(raw, str) else None
-        except ValueError:
-            published_at = None
-        # Missing/invalid publication evidence must never fill a real gap.
-        if not notification_id or published_at is None or timezone.is_naive(published_at):
-            continue
-        if window_start <= published_at < window_end:
-            notification_ids.add(notification_id)
+        _collect_notification_id(notification_ids, notification_id, raw, window_start, window_end)
     return notification_ids
 
 
@@ -236,35 +240,66 @@ def received_sns_notification_ids(topic_name, window_start, window_end):
     Match actual SNS IDs, never a cross-service metric count. A failed/missing
     provider task remains expected even when unrelated notifications persist.
     Task-result retention is much longer than this 30-minute cohort.
-    """
-    receipts = DBTaskResult.objects.filter(
-        task_path="mailing.tasks.process_ses_webhook_event",
-        enqueued_at__gte=window_start - timedelta(minutes=2),
-        args_kwargs__args__0__metadata__sns_topic_arn__endswith=":" + topic_name,
-    ).order_by().values_list(
-        KT("args_kwargs__args__0__provider_event_id"),
-        KT("args_kwargs__args__0__metadata__sns_timestamp"),
-    )
-    ids = _notification_ids(receipts.iterator(), window_start, window_end)
 
+    Single streaming pass over both durable-enqueue shapes: one task-table
+    scan feeds single receipts and batch payloads directly into the ID set,
+    so no per-path second scan and no retained batch-tuple list. The single
+    branch keeps the topic predicate in the database exactly as before; the
+    batch branch keeps the Python topic/payload filtering exactly as before.
+    Single rows transfer only their extracted ID/timestamp (the batch blob
+    is NULLed in the database), so the pass never materializes payload
+    bodies for the receipt shape.
+    """
+    single_path = "mailing.tasks.process_ses_webhook_event"
+    batch_path = "mailing.tasks.process_ses_webhook_batch"
     topic_suffix = ":" + topic_name
-    batches = DBTaskResult.objects.filter(
-        task_path="mailing.tasks.process_ses_webhook_batch",
-        enqueued_at__gte=window_start - timedelta(minutes=2),
-    ).order_by().values_list("args_kwargs", flat=True)
-    batch_rows = []
-    for args_kwargs in batches.iterator(chunk_size=500):
-        args = (args_kwargs or {}).get("args") or []
-        payloads = args[0] if args and isinstance(args[0], list) else []
-        for payload in payloads:
-            if not isinstance(payload, dict):
-                continue
-            meta = payload.get("metadata") or {}
-            if (meta.get("sns_topic_arn") or "").endswith(topic_suffix):
-                batch_rows.append((payload.get("provider_event_id"), meta.get("sns_timestamp")))
-    if batch_rows:
-        ids |= _notification_ids(batch_rows, window_start, window_end)
-    return ids
+    rows = (
+        DBTaskResult.objects.filter(
+            task_path__in=(single_path, batch_path),
+            enqueued_at__gte=window_start - timedelta(minutes=2),
+        )
+        .filter(
+            Q(task_path=batch_path)
+            | Q(
+                task_path=single_path,
+                args_kwargs__args__0__metadata__sns_topic_arn__endswith=topic_suffix,
+            )
+        )
+        .annotate(
+            batch_envelope=Case(
+                When(task_path=batch_path, then=F("args_kwargs")),
+                default=None,
+                output_field=JSONField(),
+            )
+        )
+        .order_by()
+        .values_list(
+            "task_path",
+            KT("args_kwargs__args__0__provider_event_id"),
+            KT("args_kwargs__args__0__metadata__sns_timestamp"),
+            "batch_envelope",
+        )
+    )
+    notification_ids = set()
+    for task_path, notification_id, raw, batch_envelope in rows.iterator(chunk_size=500):
+        if task_path == batch_path:
+            args = (batch_envelope or {}).get("args") or []
+            payloads = args[0] if args and isinstance(args[0], list) else []
+            for payload in payloads:
+                if not isinstance(payload, dict):
+                    continue
+                meta = payload.get("metadata") or {}
+                if (meta.get("sns_topic_arn") or "").endswith(topic_suffix):
+                    _collect_notification_id(
+                        notification_ids,
+                        payload.get("provider_event_id"),
+                        meta.get("sns_timestamp"),
+                        window_start,
+                        window_end,
+                    )
+        else:
+            _collect_notification_id(notification_ids, notification_id, raw, window_start, window_end)
+    return notification_ids
 
 
 def check_ses_transport_health(now, *, cw_client=None, sqs_client=None):
