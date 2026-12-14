@@ -40,7 +40,7 @@ def campaign_link_click_stats(campaign: Campaign) -> list[dict]:
     documented approximation). This unions the summary with live events, so
     recent campaigns (no summary rows yet) read exactly as before.
     """
-    live = {
+    merged = {
         row["url"]: row
         for row in EmailEvent.objects.filter(
             campaign=campaign,
@@ -54,9 +54,9 @@ def campaign_link_click_stats(campaign: Campaign) -> list[dict]:
             unique_clickers=Count(clicker_identity(), distinct=True),
         )
     }
-    if not CampaignLinkStat.objects.filter(campaign=campaign).exists():
-        return sorted(live.values(), key=lambda row: (-row["total_clicks"], row["url"]))
-    merged = dict(live)
+    # A rolled date cannot prove membership. Backdated imports can arrive
+    # after archival, and retained raw rows may still overlap the summary.
+    # Preserve the additive contract until per-event membership is available.
     for stat in CampaignLinkStat.objects.filter(campaign=campaign).order_by().values(
             "url", "total_clicks", "unique_clickers"):
         row = merged.get(stat["url"])
