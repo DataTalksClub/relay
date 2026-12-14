@@ -54,6 +54,34 @@ ARCHIVE_TARGET = "event_archive"
 PARQUET_ROWS_PER_FILE = 50000
 DELETE_CHUNK_ROWS = 10000
 
+# Narrow projection for archive reads. encode_event only needs the EmailEvent
+# row plus three related strings (campaign.external_key,
+# transactional_message.template_key, contact.normalized_email). Fetching full
+# ORM objects with select_related pulls entire campaign / transactional
+# message / contact rows (bodies, contexts, metadata) for up to 50,000 rows
+# at once -- the 512 MiB dry-run OOM. .values() with these columns keeps the
+# per-row footprint to scalars while encoding byte-identical Parquet rows.
+ARCHIVE_EVENT_COLUMNS = (
+    "id",
+    "provider_event_id",
+    "event_type",
+    "created_at",
+    "campaign_id",
+    "campaign__external_key",
+    "campaign_recipient_id",
+    "transactional_message_id",
+    "transactional_message__template_key",
+    "contact_id",
+    "client_id",
+    "audience_id",
+    "contact__normalized_email",
+    "url",
+    "metadata",
+    "ip",
+    "country",
+    "city",
+)
+
 
 def archive_bucket():
     return settings.RELAY_EVENT_ARCHIVE_S3_BUCKET
@@ -165,6 +193,12 @@ def event_source(event):
     return "relay"
 
 
+def _archive_source_from_metadata(metadata):
+    if isinstance(metadata, dict) and metadata.get("provider") == "mailchimp":
+        return "mailchimp"
+    return "relay"
+
+
 def event_email(event):
     metadata = event.metadata if isinstance(event.metadata, dict) else {}
     if metadata.get("provider") == "mailchimp":
@@ -174,12 +208,62 @@ def event_email(event):
     return getattr(contact, "normalized_email", "") if contact else ""
 
 
+def _archive_normalized_email(metadata, normalized_email):
+    if isinstance(metadata, dict) and metadata.get("provider") == "mailchimp":
+        source = metadata.get("mailchimp")
+        return source.get("email_address", "") if isinstance(source, dict) else ""
+    return normalized_email or ""
+
+
+def _encode_archive_record(*, pk, provider_event_id, event_type, occurred_at,
+                           campaign_id, campaign_external_key, campaign_recipient_id,
+                           transactional_message_id, template_key, contact_id,
+                           client_id, audience_id, normalized_email, url,
+                           metadata, ip, country, city):
+    """Single encoder for one archive row; ORM and narrow-dict paths share it.
+
+    Keeps Parquet bytes identical across fetch strategies: change the schema
+    here once, not in two parallel encoders.
+    """
+    if occurred_at is not None and timezone.is_naive(occurred_at):
+        occurred_at = timezone.make_aware(occurred_at, timezone.utc)
+    if not isinstance(metadata, dict):
+        metadata = {}
+    url = url or ""
+    return {
+        "source": _archive_source_from_metadata(metadata),
+        "event_id": pk,
+        "source_event_id": provider_event_id or f"relay:{pk}",
+        "event_type": event_type,
+        "occurred_at": occurred_at,
+        "campaign_id": campaign_id or 0,
+        "campaign_external_key": campaign_external_key or "",
+        "campaign_recipient_id": campaign_recipient_id or 0,
+        "transactional_message_id": transactional_message_id or 0,
+        "template_key": template_key or "",
+        "contact_id": contact_id or 0,
+        "client_id": client_id or 0,
+        "audience_id": audience_id or 0,
+        "email_sha256": email_sha256(_archive_normalized_email(metadata, normalized_email)),
+        "topic": topic_for_url(url) if event_type == EmailEventType.CLICK else "",
+        "url": url,
+        "ip": str(ip or ""),
+        "country": country or "",
+        "city": city or "",
+        "metadata_json": json.dumps(metadata, sort_keys=True, ensure_ascii=False, default=str),
+    }
+
+
 def encode_event(event, source):
     occurred = event.created_at
     if occurred is not None and timezone.is_naive(occurred):
         occurred = timezone.make_aware(occurred, timezone.utc)
     metadata = event.metadata if isinstance(event.metadata, dict) else {}
     url = event.url or ""
+    # NOTE: source is caller-supplied (group key); the encoded "source" field
+    # is derived from metadata inside _encode_archive_record and must match.
+    assert source == _archive_source_from_metadata(metadata), (
+        f"encode_event source mismatch: {source!r} vs metadata")
     return {
         "source": source,
         "event_id": event.pk,
@@ -202,6 +286,45 @@ def encode_event(event, source):
         "city": event.city or "",
         "metadata_json": json.dumps(metadata, sort_keys=True, ensure_ascii=False, default=str),
     }
+
+
+def encode_archived_row(row, source=None):
+    """Encode one narrow-projection dict from ARCHIVE_EVENT_COLUMNS.
+
+    Output is identical to encode_event for the same logical row; the
+    archive loop uses this so it never instantiates full ORM objects.
+    """
+    metadata = row.get("metadata")
+    actual = _archive_source_from_metadata(metadata)
+    if source is not None:
+        assert source == actual, (
+            f"encode_archived_row source mismatch: {source!r} vs metadata")
+    else:
+        source = actual
+    record = _encode_archive_record(
+        pk=row["id"],
+        provider_event_id=row.get("provider_event_id") or "",
+        event_type=row.get("event_type"),
+        occurred_at=row.get("created_at"),
+        campaign_id=row.get("campaign_id"),
+        campaign_external_key=row.get("campaign__external_key") or "",
+        campaign_recipient_id=row.get("campaign_recipient_id"),
+        transactional_message_id=row.get("transactional_message_id"),
+        template_key=row.get("transactional_message__template_key") or "",
+        contact_id=row.get("contact_id"),
+        client_id=row.get("client_id"),
+        audience_id=row.get("audience_id"),
+        normalized_email=row.get("contact__normalized_email") or "",
+        url=row.get("url") or "",
+        metadata=metadata,
+        ip=row.get("ip"),
+        country=row.get("country") or "",
+        city=row.get("city") or "",
+    )
+    # Belt and braces: the shared core derives source from metadata, so the
+    # group key and the encoded field cannot drift.
+    assert record["source"] == source
+    return record
 
 
 def events_to_parquet_bytes(rows):
@@ -967,12 +1090,18 @@ def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None,
 
     Eligible = created before the cutoff day AND on a rolled-up UTC day.
     Batches are oldest-first; the run stops at the first batch touching an
-    unrolled day (the rollup is behind) or at max_rows. Dry-run encodes one
-    batch in memory (no upload, no delete) and reports what would move.
-    Returns a report dict; any verification failure raises before deletion.
+    unrolled day (the rollup is behind) or at max_rows. Reads use a narrow
+    values() projection (ARCHIVE_EVENT_COLUMNS) capped by the remaining
+    max_rows budget, so neither the dry-run nor the delete path ever holds
+    more than min(PARQUET_ROWS_PER_FILE, remaining) slim dicts plus their
+    encoded form. Dry-run encodes in memory (no upload, no delete) and
+    reports what would move. Returns a report dict; any verification
+    failure raises before deletion. selected_rows/deleted_rows never exceed
+    max_rows.
     """
     if max_rows is None:
         max_rows = settings.RELAY_EVENT_ARCHIVE_MAX_ROWS_PER_RUN
+    max_rows = max(0, int(max_rows))
     cutoff = archive_cutoff(today=today)
     cutoff_start = timezone.make_aware(datetime.combine(cutoff, datetime.min.time()))
     rolled_days = set(EngagementRollupDay.objects.values_list("day", flat=True))
@@ -990,8 +1119,7 @@ def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None,
         # first batch otherwise stops on the oldest unrolled day even when
         # rolled days with eligible rows exist later in the order.
         base = base.exclude(created_at__date__in=unrolled)
-    base = base.select_related("contact", "campaign", "transactional_message").order_by(
-        "created_at", "id")
+    base = base.order_by("created_at", "id")
     total_eligible = base.count()
     report = {
         "dry_run": dry_run,
@@ -1010,25 +1138,32 @@ def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None,
     part = 0  # unique across chunks of one run (see upload_parquet_groups)
     last_seen = None  # (created_at, id) cursor
     while fetched < max_rows:
+        remaining = max_rows - fetched
+        # Bound the read by the remaining budget: a run with max_rows=10 must
+        # never fetch (or delete) a full 50,000-row part.
+        fetch_limit = min(PARQUET_ROWS_PER_FILE, remaining)
         chunk = base
         if last_seen is not None:
             at, pk = last_seen
             chunk = chunk.filter(Q(created_at__gt=at) | Q(created_at=at, id__gt=pk))
-        rows = list(chunk[:PARQUET_ROWS_PER_FILE])
+        rows = list(chunk.values(*ARCHIVE_EVENT_COLUMNS)[:fetch_limit])
         if not rows:
             break
-        days = {event.created_at.date() for event in rows}
+        days = {row["created_at"].date() for row in rows}
         if not days <= rolled_days:
             # Oldest-first order: an unrolled day means the rollup is behind;
             # stop the run and leave everything (including newer rows) in place.
             break
         groups = {}
-        for event in rows:
-            groups.setdefault((event_source(event), event.created_at.date()), []).append(event)
+        for row in rows:
+            groups.setdefault(
+                (_archive_source_from_metadata(row.get("metadata")), row["created_at"].date()),
+                [],
+            ).append(row)
         verified_ids = []
         if dry_run:
             for (source, day), events in sorted(groups.items()):
-                encoded = [encode_event(event, source) for event in events]
+                encoded = [encode_archived_row(event, source) for event in events]
                 payload = events_to_parquet_bytes(encoded)
                 report["selected_rows"] += len(events)
                 report["estimated_bytes"] = report.get("estimated_bytes", 0) + len(payload)
@@ -1038,11 +1173,14 @@ def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None,
             try:
                 encoded_groups, extras = {}, {}
                 for (source, day), events in groups.items():
-                    encoded_groups[(source, day)] = [encode_event(event, source) for event in events]
+                    encoded_groups[(source, day)] = [
+                        encode_archived_row(event, source) for event in events]
+                    created = [event["created_at"] for event in events]
+                    ids = [event["id"] for event in events]
                     extras[(source, day)] = {
-                        "min_id": min(e.pk for e in events), "max_id": max(e.pk for e in events),
-                        "min_at": min(e.created_at for e in events).isoformat(),
-                        "max_at": max(e.created_at for e in events).isoformat(),
+                        "min_id": min(ids), "max_id": max(ids),
+                        "min_at": min(created).isoformat(),
+                        "max_at": max(created).isoformat(),
                     }
                 if manifest is None:
                     manifest = load_manifest(client)
@@ -1051,7 +1189,7 @@ def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None,
                     part_start=part)
                 report["bytes_uploaded"] += batch_bytes
                 report["files"].extend(uploaded)
-                verified_ids = [event.pk for events in groups.values() for event in events]
+                verified_ids = [event["id"] for events in groups.values() for event in events]
             except Exception:
                 logger.exception("event archive upload failed; deleting nothing")
                 raise
@@ -1066,10 +1204,10 @@ def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None,
             if deleted != len(ordered):
                 logger.warning("event archive deleted %d of %d verified rows", deleted, len(ordered))
         fetched += len(rows)
-        last_seen = (rows[-1].created_at, rows[-1].pk)
+        last_seen = (rows[-1]["created_at"], rows[-1]["id"])
         if heartbeat is not None:
             heartbeat()
-        if len(rows) < PARQUET_ROWS_PER_FILE:
+        if len(rows) < fetch_limit:
             break
     if dry_run:
         return report
