@@ -25,9 +25,13 @@ def test_candidate_preflight_failure_prevents_compose_update_and_deploy(workflow
     document = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())
     job = document["jobs"]["deploy" if workflow == "deploy-dev.yml" else "promote"]
     steps = job["steps"]
-    preflight = next(i for i, step in enumerate(steps) if step.get("run") == "bash scripts/run_db_preflight.sh")
+    preflight = next(
+        i for i, step in enumerate(steps)
+        if step.get("name") == "Candidate database ownership and migration preflight (before rolling switch)"
+    )
     switch = next(i for i, step in enumerate(steps) if "Apply Coolify" in step.get("name", ""))
     assert preflight < switch
+    assert "bash scripts/run_db_preflight.sh" in steps[preflight]["run"]
     assert not steps[preflight].get("continue-on-error")
     assert "if" not in steps[switch]  # Default success() prevents mutation after failure.
 

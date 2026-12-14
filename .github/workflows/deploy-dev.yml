@@ -184,7 +184,8 @@ jobs:
           git merge-base --is-ancestor "$previous" HEAD
           git diff --name-only "$previous" HEAD | awk '
               !/^deploy\/coolify\/docker-compose\.(dev|staging)\.yml$/ &&
-              !/^\.github\/workflows\/deploy-(dev|prod)\.yml$/ { exit 1 }
+              !/^\.github\/workflows\/deploy-(dev|prod)\.yml$/ &&
+              $0 != "tests/test_deploy_db_preflight.py" { exit 1 }
           '
           previous_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-dev.yml/runs?head_sha=$previous&branch=main" \
             --jq '.workflow_runs[0].id')"
