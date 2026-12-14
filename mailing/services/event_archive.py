@@ -481,7 +481,10 @@ def link_identity(contact_id, metadata):
 def rollup_engagement_day(day):
     """Fold one complete UTC day of events into the summary tables.
 
-    Single streaming pass over the day's rows. Monthly open/click counts
+    Single streaming pass over the day's rollup-relevant rows: the
+    ROLLUP_TYPES filter is pushed into SQL, so delivery/sent rows are never
+    fetched or decoded. `events` still counts every event of the day via a
+    cheap count query. Monthly open/click counts
     accumulate (+=) so independent sources for the same day compose: the
     ledger guarantees each Postgres day folds once, and the one-off
     Mailchimp-opens backfill folds the raw-archive opens exactly once.
@@ -494,15 +497,14 @@ def rollup_engagement_day(day):
     extremes = {}
     link_totals = {}
     link_identities = {}
-    total = 0
     columns = ("contact_id", "audience_id", "client_id", "campaign_id", "url",
                "metadata", "created_at", "event_type")
-    for contact_id, audience_id, client_id, campaign_id, url, metadata, created_at, event_type in (
-            EmailEvent.objects.filter(created_at__gte=start, created_at__lt=end)
-            .order_by().values_list(*columns).iterator(chunk_size=5000)):
-        total += 1
-        if event_type not in ROLLUP_TYPES:
-            continue
+    day_queryset = EmailEvent.objects.filter(created_at__gte=start, created_at__lt=end)
+    total = day_queryset.count()
+    for row_index, (contact_id, audience_id, client_id, campaign_id, url, metadata,
+                    created_at, event_type) in enumerate(
+            day_queryset.filter(event_type__in=ROLLUP_TYPES).order_by()
+            .values_list(*columns).iterator(chunk_size=5000), start=1):
         erased = isinstance(metadata, dict) and bool(
             metadata.get("erased") or metadata.get("source_history_erased"))
         if event_type in (EmailEventType.OPEN, EmailEventType.CLICK) and contact_id and not erased:
@@ -529,7 +531,7 @@ def rollup_engagement_day(day):
             link_totals[(campaign_id, url)] = link_totals.get((campaign_id, url), 0) + 1
             identity = link_identity(contact_id, metadata)
             link_identities.setdefault((campaign_id, url), set()).add(
-                identity or f"row:{campaign_id}:{url}:{total}")
+                identity or f"row:{campaign_id}:{url}:{row_index}")
 
     monthly_items = [
         (contact_id, audience_id, client_id, year_month, opens, clicks)
