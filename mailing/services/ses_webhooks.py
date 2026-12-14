@@ -15,16 +15,12 @@ from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.hashes import SHA1, SHA256
 from django.conf import settings
-from django.core.cache import cache
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Count, Q, Sum
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
-from django_tasks_db.models import DBTaskResult
 
 from mailing.enqueue import enqueue_ses_webhook
 from mailing.models import (
-    Campaign,
     CampaignRecipient,
     CampaignRecipientStatus,
     CmpCallback,
@@ -1241,50 +1237,30 @@ PROVIDER_COUNTS_REFRESH_INTERVAL_SECONDS = 5
 
 
 def refresh_campaign_provider_counts_if_due(campaign_id):
-    """Refresh counters at most once per interval per process, plus once the queue drains.
+    """Bounded per-campaign refresh with guaranteed trailing convergence.
 
-    Recomputing per event was O(recipients) under the campaign lock. Skipped
-    events are not lost: the counters are a pure function of recipient rows,
-    and the event that finds no provider-events task READY always refreshes,
-    so the final totals are exact once the backlog is processed.
+    Same public contract as before (True when it refreshed synchronously,
+    False when the event was coalesced), now backed by
+    ``mailing.services.campaign_totals``: at most one scan per dirty campaign
+    per interval per worker however many queues still hold backlog, and a
+    durable trailing refresh task -- deduplicated in the DB so workers sharing
+    no cache still converge -- refreshes once the queue drains. A READY
+    backlog for another campaign can no longer suppress this campaign's last
+    refresh.
     """
-    due = cache.add(
-        f"campaign-provider-counts:{campaign_id}", 1, timeout=PROVIDER_COUNTS_REFRESH_INTERVAL_SECONDS
-    )
-    if not due and DBTaskResult.objects.filter(
-        task_path__in=[
-            "mailing.tasks.process_ses_webhook_event",
-            "mailing.tasks.process_ses_webhook_batch",
-        ],
-        status="READY",
-    ).exists():
-        return False
-    refresh_campaign_provider_counts(campaign_id)
-    return True
+    from mailing.services import campaign_totals  # noqa: PLC0415 - keep service imports lazy at call sites
+
+    return campaign_totals.request_totals_refresh(campaign_id, campaign_totals.PROVIDER_KIND)
 
 
 def refresh_campaign_provider_counts(campaign_id):
-    # One pass over the campaign's recipients, written with a single UPDATE so
-    # the campaign row is locked only for that statement.
-    totals = CampaignRecipient.objects.filter(campaign_id=campaign_id).aggregate(
-        delivered=Count("pk", filter=Q(delivered_at__isnull=False)),
-        bounced=Count("pk", filter=Q(status=CampaignRecipientStatus.BOUNCED)),
-        complained=Count("pk", filter=Q(status=CampaignRecipientStatus.COMPLAINED)),
-        unique_opens=Count("pk", filter=Q(first_opened_at__isnull=False)),
-        unique_clicks=Count("pk", filter=Q(first_clicked_at__isnull=False)),
-        opens=Sum("open_count"),
-        clicks=Sum("click_count"),
-    )
-    Campaign.objects.filter(pk=campaign_id).update(
-        delivered_count=totals["delivered"],
-        bounce_count=totals["bounced"],
-        complaint_count=totals["complained"],
-        unique_open_count=totals["unique_opens"],
-        unique_click_count=totals["unique_clicks"],
-        open_count=totals["opens"] or 0,
-        click_count=totals["clicks"] or 0,
-        updated_at=timezone.now(),
-    )
+    # Single unified scan (see mailing.services.campaign_totals), serialized
+    # per campaign: the same recipient aggregate feeds both the provider and
+    # the engagement counters, so the two writers can no longer overwrite each
+    # other's columns from independently timed snapshots.
+    from mailing.services import campaign_totals  # noqa: PLC0415 - keep service imports lazy at call sites
+
+    campaign_totals.refresh_campaign_totals(campaign_id)
 
 
 def mark_hard_bounced(contact, occurred_at):

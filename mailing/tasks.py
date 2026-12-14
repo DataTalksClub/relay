@@ -489,3 +489,15 @@ def refresh_campaign_engagement(campaign_id):
     from mailing.services.tracking import refresh_campaign_engagement_counts  # noqa: PLC0415
 
     return refresh_campaign_engagement_counts(campaign_id)
+
+
+@task(queue_name="provider-events")
+def refresh_campaign_provider(campaign_id):
+    """Trailing totals refresh scheduled by the coalescer (see campaign_totals).
+
+    Unconditional single serialized scan; any worker on this queue can consume
+    it with no shared-cache state.
+    """
+    from mailing.services.ses_webhooks import refresh_campaign_provider_counts  # noqa: PLC0415
+
+    return refresh_campaign_provider_counts(campaign_id)

@@ -5,12 +5,10 @@ from datetime import timezone as datetime_timezone
 from urllib.parse import urlparse
 
 from django.conf import settings
-from django.core.cache import cache
 from django.db import DatabaseError, IntegrityError, OperationalError, connection, transaction
-from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
-from mailing.models import Campaign, CampaignRecipient, CampaignRecipientStatus, EmailEvent, EmailEventType
+from mailing.models import CampaignRecipient, CampaignRecipientStatus, EmailEvent, EmailEventType
 from mailing.services.click_security import verify_click_redirect
 from mailing.services.client_callbacks import emit_client_callback
 from mailing.services.cmp_callbacks import emit_cmp_contact_event
@@ -322,19 +320,18 @@ def _enqueue_engagement_refresh(campaign_id):
 
 
 def refresh_campaign_engagement_counts_if_due(campaign_id):
-    """Refresh at most once per interval per process, plus once the tracking queue drains.
+    """Bounded per-campaign refresh with guaranteed trailing convergence.
 
-    Same contract as refresh_campaign_provider_counts_if_due: counters are a
-    pure function of recipient rows, so skipped refreshes lose nothing and the
-    event that finds no tracking task READY makes the totals exact.
+    Same public contract as before (True when it refreshed synchronously,
+    False when the event was coalesced), now backed by
+    ``mailing.services.campaign_totals``: at most one scan per dirty campaign
+    per interval however many queues still hold backlog, and a trailing refresh
+    task converges the totals once the queues drain -- so a READY backlog for
+    another campaign can no longer suppress this campaign's last refresh.
     """
-    from django_tasks_db.models import DBTaskResult  # noqa: PLC0415
+    from mailing.services import campaign_totals  # noqa: PLC0415 - keep service imports lazy at call sites
 
-    due = cache.add(f"campaign-engagement-counts:{campaign_id}", 1, timeout=ENGAGEMENT_COUNTS_REFRESH_INTERVAL_SECONDS)
-    if not due and DBTaskResult.objects.filter(queue_name=TRACKING_QUEUE, status="READY").exists():
-        return False
-    refresh_campaign_engagement_counts(campaign_id)
-    return True
+    return campaign_totals.request_totals_refresh(campaign_id, campaign_totals.ENGAGEMENT_KIND)
 
 
 @transaction.atomic
@@ -351,25 +348,20 @@ def apply_resubscribe(raw_token):
 
 
 def refresh_campaign_engagement_counts(campaign):
-    # One pass over the campaign's recipients, written with a single UPDATE so
-    # the campaign row is locked only for that statement.
-    campaign_id = getattr(campaign, "pk", campaign)
-    totals = CampaignRecipient.objects.filter(campaign_id=campaign_id).aggregate(
-        open_count=Sum("open_count"),
-        click_count=Sum("click_count"),
-        unique_open_count=Count("pk", filter=Q(first_opened_at__isnull=False)),
-        unique_click_count=Count("pk", filter=Q(first_clicked_at__isnull=False)),
-        unsubscribe_count=Count("pk", filter=Q(status=CampaignRecipientStatus.UNSUBSCRIBED)),
-    )
-    counts = {
-        "unique_open_count": totals["unique_open_count"],
-        "open_count": totals["open_count"] or 0,
-        "unique_click_count": totals["unique_click_count"],
-        "click_count": totals["click_count"] or 0,
-        "unsubscribe_count": totals["unsubscribe_count"],
+    # Single unified scan (see mailing.services.campaign_totals): the same
+    # recipient aggregate feeds both the engagement and the provider counters,
+    # so the two writers can no longer overwrite each other's columns from
+    # independently timed snapshots. Returns the engagement subset, as before.
+    from mailing.services import campaign_totals  # noqa: PLC0415 - keep service imports lazy at call sites
+
+    counts = campaign_totals.refresh_campaign_totals(campaign)
+    return {
+        "unique_open_count": counts["unique_open_count"],
+        "open_count": counts["open_count"],
+        "unique_click_count": counts["unique_click_count"],
+        "click_count": counts["click_count"],
+        "unsubscribe_count": counts["unsubscribe_count"],
     }
-    Campaign.objects.filter(pk=campaign_id).update(**counts, updated_at=timezone.now())
-    return counts
 
 
 def _create_campaign_event(

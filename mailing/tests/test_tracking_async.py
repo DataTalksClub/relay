@@ -123,6 +123,17 @@ def test_worker_uses_request_time_and_counters_are_exact_after_drain(client, rec
 
     assert drain_queue("tracking") == 4
 
+    # The burst coalesces into one immediate scan plus one delayed trailing
+    # refresh; the trailing is not due yet, so the worker drain alone leaves
+    # the last events uncounted until the delay expires.
+    trailing = DBTaskResult.objects.filter(
+        task_path="mailing.tasks.refresh_campaign_engagement", status="READY", queue_name="tracking"
+    )
+    assert trailing.count() == 1
+    assert trailing.first().run_after > timezone.now()
+    trailing.update(run_after=timezone.now())
+    assert drain_queue("tracking") == 1
+
     recipient.refresh_from_db()
     campaign = Campaign.objects.get(pk=recipient.campaign_id)
     assert before <= recipient.first_opened_at <= timezone.now()

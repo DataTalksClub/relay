@@ -15,6 +15,7 @@ from django.db.models.query import QuerySet
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
+from django_tasks_db.models import DBTaskResult
 
 from mailing.models import (
     Audience,
@@ -33,7 +34,7 @@ from mailing.models import (
     TransactionalMessage,
     TransactionalMessageStatus,
 )
-from mailing.services import ses_webhooks
+from mailing.services import campaign_totals, ses_webhooks
 from mailing.services import ses_webhooks as ses_webhooks_service
 from mailing.services.campaign_sender import refresh_campaign_send_counts
 from mailing.services.campaigns import _refresh_campaign_counts
@@ -1310,8 +1311,9 @@ def test_refresh_campaign_provider_counts_is_one_recipient_scan(recipient, campa
     recipient.first_clicked_at = now
     recipient.save()
 
-    # one aggregate + one campaign UPDATE
-    with django_assert_num_queries(2):
+    # one aggregate + one campaign UPDATE (the SAVEPOINT pair comes from the
+    # serializing atomic around the scan; the recipient table is read once)
+    with django_assert_num_queries(4):
         refresh_campaign_provider_counts(campaign.pk)
 
     campaign.refresh_from_db()
@@ -1320,23 +1322,42 @@ def test_refresh_campaign_provider_counts_is_one_recipient_scan(recipient, campa
     assert (campaign.bounce_count, campaign.complaint_count) == (0, 0)
 
 
-def test_provider_counts_refresh_is_debounced_until_queue_drains(recipient, campaign, monkeypatch):
+def test_provider_counts_coalesce_with_delayed_trailing_and_converge(recipient, campaign, monkeypatch):
+    """One immediate scan, then one delayed trailing task no matter the backlog.
+
+    The old contract refreshed whenever the queue drained (a sparse event on a
+    167k-recipient campaign paid a full scan) and skipped the last refresh
+    whenever another campaign kept the queue non-empty. Now the backlog check
+    is gone: within the cooldown the event coalesces into a single delayed
+    trailing task per campaign, deduplicated by READY row (queue + task +
+    campaign, hitting the queue-first partial READY index).
+    """
     cache.clear()
     refreshed = []
-    monkeypatch.setattr(ses_webhooks, "refresh_campaign_provider_counts", refreshed.append)
-    pending = {"value": True}
+    monkeypatch.setattr(campaign_totals, "refresh_campaign_totals", refreshed.append)
 
-    class _Pending:
-        def exists(self):
-            return pending["value"]
+    assert ses_webhooks.refresh_campaign_provider_counts_if_due(campaign.pk) is True  # first event scans
+    assert ses_webhooks.refresh_campaign_provider_counts_if_due(campaign.pk) is False  # coalesced
+    assert ses_webhooks.refresh_campaign_provider_counts_if_due(campaign.pk) is False  # still coalesced
+    assert refreshed == [campaign.pk]
 
-    monkeypatch.setattr(ses_webhooks.DBTaskResult.objects, "filter", lambda **kw: _Pending())
+    trailing = list(
+        DBTaskResult.objects.filter(
+            task_path="mailing.tasks.refresh_campaign_provider",
+            status="READY",
+            queue_name="provider-events",
+        )
+    )
+    assert len(trailing) == 1  # deduplicated to one pending task
+    assert trailing[0].args_kwargs["args"] == [campaign.pk]
+    assert trailing[0].run_after > timezone.now()  # delayed past the cooldown, not immediate
 
-    assert ses_webhooks.refresh_campaign_provider_counts_if_due(campaign.pk) is True  # first event
-    assert ses_webhooks.refresh_campaign_provider_counts_if_due(campaign.pk) is False  # debounced, backlog
-    pending["value"] = False
-    assert ses_webhooks.refresh_campaign_provider_counts_if_due(campaign.pk) is True  # queue drained
+    # Cooldown expiry refreshes immediately again; the delayed trailing still
+    # converges anything that landed in between.
+    cache.delete(campaign_totals.cooldown_key_for_tests(campaign.pk))
+    assert ses_webhooks.refresh_campaign_provider_counts_if_due(campaign.pk) is True
     assert refreshed == [campaign.pk, campaign.pk]
+    cache.clear()  # do not suppress the cooldown of a later test reusing this pk
 
 
 def test_webhook_does_not_lock_or_rewrite_campaign_per_event(recipient, campaign, monkeypatch):
