@@ -111,6 +111,7 @@ class QueueRequestResult:
 
     batch_count: int = 0
 
+
 class CampaignRecipientConflict(Exception):
     """The requested recipient transition is not allowed from its current state."""
 
@@ -160,11 +161,7 @@ def retry_campaign_recipient(campaign, recipient_id):
     be able to send (anything but draft or cancelled). Like the original
     queueing, the batch is dispatched only after the transaction commits.
     """
-    campaign = (
-        Campaign.objects.select_for_update(of=("self",))
-        .select_related("audience", "client")
-        .get(pk=campaign.pk)
-    )
+    campaign = Campaign.objects.select_for_update(of=("self",)).select_related("audience", "client").get(pk=campaign.pk)
     recipient = (
         CampaignRecipient.objects.select_for_update(of=("self",))
         .select_related("contact")
@@ -215,12 +212,20 @@ def retry_campaign_recipient(campaign, recipient_id):
 
 def _annotate_snapshot_skip(campaign, queryset):
     candidates = queryset.annotate(
-        snapshot_audience=FilteredRelation("subscriptions", condition=Q(
-            subscriptions__audience_id=campaign.audience_id, subscriptions__client__isnull=True,
-        )),
-        snapshot_client=FilteredRelation("subscriptions", condition=Q(
-            subscriptions__audience_id=campaign.audience_id, subscriptions__client_id=campaign.client_id,
-        )),
+        snapshot_audience=FilteredRelation(
+            "subscriptions",
+            condition=Q(
+                subscriptions__audience_id=campaign.audience_id,
+                subscriptions__client__isnull=True,
+            ),
+        ),
+        snapshot_client=FilteredRelation(
+            "subscriptions",
+            condition=Q(
+                subscriptions__audience_id=campaign.audience_id,
+                subscriptions__client_id=campaign.client_id,
+            ),
+        ),
     )
     reason = CampaignRecipientSkipReason
     rules = [
@@ -230,8 +235,10 @@ def _annotate_snapshot_skip(campaign, queryset):
         When(email_validation_status__in=NON_DELIVERABLE_EMAIL_VALIDATION_STATUSES, then=Value(reason.INVALID_EMAIL)),
         When(snapshot_audience__status=SubscriptionStatus.UNSUBSCRIBED, then=Value(reason.AUDIENCE_UNSUBSCRIBE)),
         When(snapshot_client__status=SubscriptionStatus.UNSUBSCRIBED, then=Value(reason.CLIENT_UNSUBSCRIBE)),
-        When(Q(snapshot_client__status__isnull=True) | ~Q(snapshot_client__status=SubscriptionStatus.SUBSCRIBED),
-             then=Value(reason.SUPPRESSED)),
+        When(
+            Q(snapshot_client__status__isnull=True) | ~Q(snapshot_client__status=SubscriptionStatus.SUBSCRIBED),
+            then=Value(reason.SUPPRESSED),
+        ),
     ]
     if not campaign.allow_unverified:
         rules.append(
@@ -243,22 +250,24 @@ def _annotate_snapshot_skip(campaign, queryset):
             )
         )
     if campaign.category_tag:
-        candidates = candidates.annotate(snapshot_category=FilteredRelation("category_preferences", condition=Q(
-            category_preferences__audience_id=campaign.audience_id,
-            category_preferences__client_id=campaign.client_id,
-            category_preferences__tag=campaign.category_tag, category_preferences__enabled=False,
-        )))
+        candidates = candidates.annotate(
+            snapshot_category=FilteredRelation(
+                "category_preferences",
+                condition=Q(
+                    category_preferences__audience_id=campaign.audience_id,
+                    category_preferences__client_id=campaign.client_id,
+                    category_preferences__tag=campaign.category_tag,
+                    category_preferences__enabled=False,
+                ),
+            )
+        )
         rules.append(When(snapshot_category__pk__isnull=False, then=Value(reason.CLIENT_UNSUBSCRIBE)))
     return candidates.annotate(snapshot_skip=Case(*rules, default=Value(""), output_field=CharField()))
 
 
 @transaction.atomic
 def snapshot_campaign_recipients(campaign):
-    campaign = (
-        Campaign.objects.select_for_update(of=("self",))
-        .select_related("audience", "client")
-        .get(pk=campaign.pk)
-    )
+    campaign = Campaign.objects.select_for_update(of=("self",)).select_related("audience", "client").get(pk=campaign.pk)
     include_tags = normalize_tag_filter(campaign.include_tags)
     exclude_tags = normalize_tag_filter(campaign.exclude_tags)
     candidates = _annotate_snapshot_skip(
@@ -268,13 +277,17 @@ def snapshot_campaign_recipients(campaign):
         ),
     )
     if campaign.template_key and campaign.recipient_list_key:
-        member_context = RecipientListMember.objects.filter(
-            recipient_list__audience=campaign.audience,
-            recipient_list__client=campaign.client,
-            recipient_list__key=campaign.recipient_list_key,
-            contact_id=OuterRef("pk"),
-            active=True,
-        ).order_by().values("metadata__relay_campaign_context")[:1]
+        member_context = (
+            RecipientListMember.objects.filter(
+                recipient_list__audience=campaign.audience,
+                recipient_list__client=campaign.client,
+                recipient_list__key=campaign.recipient_list_key,
+                contact_id=OuterRef("pk"),
+                active=True,
+            )
+            .order_by()
+            .values("metadata__relay_campaign_context")[:1]
+        )
         candidates = candidates.annotate(
             recipient_context=Coalesce(
                 Subquery(member_context, output_field=JSONField()),
@@ -282,16 +295,23 @@ def snapshot_campaign_recipients(campaign):
             )
         )
     else:
-        candidates = candidates.annotate(
-            recipient_context=Value({}, output_field=JSONField())
-        )
-    created_count = insert_select(CampaignRecipient, candidates, {
-        "campaign_id": campaign.pk, "contact_id": F("pk"), "email": F("email"),
-        "context": F("recipient_context"),
-        "skip_reason": F("snapshot_skip"),
-        "status": Case(When(snapshot_skip="", then=Value(CampaignRecipientStatus.PENDING)),
-                       default=Value(CampaignRecipientStatus.SKIPPED)),
-    }, conflict_fields=("campaign", "contact"))
+        candidates = candidates.annotate(recipient_context=Value({}, output_field=JSONField()))
+    created_count = insert_select(
+        CampaignRecipient,
+        candidates,
+        {
+            "campaign_id": campaign.pk,
+            "contact_id": F("pk"),
+            "email": F("email"),
+            "context": F("recipient_context"),
+            "skip_reason": F("snapshot_skip"),
+            "status": Case(
+                When(snapshot_skip="", then=Value(CampaignRecipientStatus.PENDING)),
+                default=Value(CampaignRecipientStatus.SKIPPED),
+            ),
+        },
+        conflict_fields=("campaign", "contact"),
+    )
 
     counts = _refresh_campaign_counts(campaign)
     return SnapshotResult(
@@ -308,15 +328,11 @@ def estimate_campaign_recipients(campaign, *, preview_limit=25):
     candidates = _annotate_snapshot_skip(campaign, _candidate_contacts(campaign, include_tags, exclude_tags))
     grouped = dict(candidates.order_by().values_list("snapshot_skip").annotate(count=Count("pk")))
     candidate_count = sum(grouped.values())
-    total_candidates = (
-        _base_candidate_contacts(campaign).count() if (include_tags or exclude_tags) else candidate_count
-    )
+    total_candidates = _base_candidate_contacts(campaign).count() if (include_tags or exclude_tags) else candidate_count
     tag_filtered_count = total_candidates - candidate_count
     recipient_count = grouped.get("", 0)
     skip_reason_counts = {
-        reason: grouped[reason]
-        for reason, _label in CampaignRecipientSkipReason.choices
-        if grouped.get(reason)
+        reason: grouped[reason] for reason, _label in CampaignRecipientSkipReason.choices if grouped.get(reason)
     }
     skipped_count = candidate_count - recipient_count
     preview_rows = []
@@ -378,7 +394,9 @@ def _bulk_skip_context(campaign, contact_ids):
 def _skip_reason_bulk(contact, campaign, bulk):
     audience_subs, client_subs, disabled = bulk
     reason = suppression_skip_reason(
-        contact, audience_subs.get(contact.pk), client_subs.get(contact.pk),
+        contact,
+        audience_subs.get(contact.pk),
+        client_subs.get(contact.pk),
     )
     if reason:
         return reason
@@ -423,11 +441,14 @@ def campaign_send_issues(campaign):
 
     if not campaign.template_key and not has_meaningful_body(campaign.html_body, campaign.text_body):
         issues.append("Add HTML or plain-text email content before sending.")
-    if any(re.search(r"\*\|[^|]+\|\*", body or "") for body in (
-        campaign.subject,
-        campaign.html_body,
-        campaign.text_body,
-    )):
+    if any(
+        re.search(r"\*\|[^|]+\|\*", body or "")
+        for body in (
+            campaign.subject,
+            campaign.html_body,
+            campaign.text_body,
+        )
+    ):
         issues.append("Resolve Mailchimp merge tags before sending through Relay.")
     issues.extend(merge_tag_issues(campaign))
     if campaign.scheduled_at and timezone.is_naive(campaign.scheduled_at):
@@ -435,8 +456,16 @@ def campaign_send_issues(campaign):
     return issues
 
 
-def queue_campaign(campaign, *, batch_size=None, dispatch_due=False, now=None,
-                   expected_revision=None, reject_past_schedule=False, handoff_large=False):
+def queue_campaign(
+    campaign,
+    *,
+    batch_size=None,
+    dispatch_due=False,
+    now=None,
+    expected_revision=None,
+    reject_past_schedule=False,
+    handoff_large=False,
+):
     # Keep batches short so the worker can pick up higher-priority transactional
     # sends between campaign batches. Per-recipient status checks keep each
     # smaller batch idempotent if it is redelivered.
@@ -458,10 +487,18 @@ def queue_campaign(campaign, *, batch_size=None, dispatch_due=False, now=None,
             )
 
         if expected_revision is not None and str(expected_revision) != locked_campaign.updated_at.isoformat():
-            raise CampaignNotReady("This campaign changed after review. Review the updated message and send time before confirming.")
-        if (reject_past_schedule and locked_campaign.status == CampaignStatus.DRAFT
-                and locked_campaign.scheduled_at is not None and locked_campaign.scheduled_at <= now):
-            raise CampaignNotReady("The scheduled time has passed. Choose a future time or explicitly choose Send now before confirming.")
+            raise CampaignNotReady(
+                "This campaign changed after review. Review the updated message and send time before confirming."
+            )
+        if (
+            reject_past_schedule
+            and locked_campaign.status == CampaignStatus.DRAFT
+            and locked_campaign.scheduled_at is not None
+            and locked_campaign.scheduled_at <= now
+        ):
+            raise CampaignNotReady(
+                "The scheduled time has passed. Choose a future time or explicitly choose Send now before confirming."
+            )
 
         issues = campaign_send_issues(locked_campaign)
         if issues:
@@ -472,8 +509,14 @@ def queue_campaign(campaign, *, batch_size=None, dispatch_due=False, now=None,
                 locked_campaign.status = CampaignStatus.SCHEDULED
                 locked_campaign.save(update_fields=["status", "updated_at"])
                 return QueueCampaignResult(locked_campaign.id, True, 0, 0, 0, scheduled=True)
-            return QueueCampaignResult(locked_campaign.id, False, 0, locked_campaign.recipient_count,
-                                       locked_campaign.skipped_count, scheduled=True)
+            return QueueCampaignResult(
+                locked_campaign.id,
+                False,
+                0,
+                locked_campaign.recipient_count,
+                locked_campaign.skipped_count,
+                scheduled=True,
+            )
         if dispatching and locked_campaign.scheduled_at is None:
             raise CampaignNotReady("The scheduled campaign has no send time.")
 
@@ -490,16 +533,21 @@ def queue_campaign(campaign, *, batch_size=None, dispatch_due=False, now=None,
                 status=CampaignRecipientStatus.PENDING,
             )
             .order_by("id")
-            .values_list("id", "contact_id")
+            .values_list("id", "contact_id", "email")
         )
         # Every pending recipient must resolve every merge var before anything
         # is queued; raising here rolls the snapshot back with the transaction.
-        merge_issues = pending_recipient_issues(locked_campaign, [contact_id for _, contact_id in pending])
+        merge_issues = pending_recipient_issues(locked_campaign, [contact_id for _, contact_id, _ in pending])
         if merge_issues:
             raise CampaignNotReady(" ".join(merge_issues))
-        recipient_ids = [recipient_id for recipient_id, _ in pending]
+        # AC6: owner/test addresses (Alexey + SES simulator probes) go in the
+        # first batch(es); everyone else keeps id order. Batches stay disjoint
+        # (AC5): this only reorders the id list before the disjoint split.
+        recipient_ids = _prioritize_owner_test_recipients([(rid, email) for rid, _, email in pending])
         payloads = _campaign_email_payloads(
-            locked_campaign.id, recipient_ids, campaign_batch_size(len(recipient_ids), batch_size),
+            locked_campaign.id,
+            recipient_ids,
+            campaign_batch_size(len(recipient_ids), batch_size),
         )
         locked_campaign.status = CampaignStatus.SENT if dispatching and not payloads else CampaignStatus.QUEUED
         if dispatching and not payloads:
@@ -547,8 +595,31 @@ def queue_campaign(campaign, *, batch_size=None, dispatch_due=False, now=None,
 logger = logging.getLogger(__name__)
 
 
-def request_campaign_queue(campaign, *, expected_revision=None, reject_past_schedule=False,
-                           batch_size=None):
+def _prioritize_owner_test_recipients(id_email_rows):
+    """Owner/test addresses first (AC6): the batch that carries Alexey's own
+    mailboxes and the SES simulator probes must leave in the first minutes,
+    not after 38k strangers. Preserves id order inside each group; batches
+    stay disjoint (AC5) because this only reorders the id list before split.
+    """
+    from mailing.services.test_send_guard import is_allowed_test_recipient  # noqa: PLC0415 - import cycle
+
+    first, rest = [], []
+    for recipient_id, email in id_email_rows:
+        (first if is_allowed_test_recipient(email or "") else rest).append(recipient_id)
+    return first + rest
+
+
+def _prioritize_ids_by_email(campaign_id, recipient_ids):
+    """Resume-path variant: reorder already-known ids so test mail goes first."""
+    from mailing.services.test_send_guard import is_allowed_test_recipient  # noqa: PLC0415
+
+    emails = dict(CampaignRecipient.objects.filter(pk__in=list(recipient_ids)).values_list("id", "email"))
+    first = [rid for rid in recipient_ids if is_allowed_test_recipient(emails.get(rid, ""))]
+    rest = [rid for rid in recipient_ids if rid not in set(first)]
+    return first + rest
+
+
+def request_campaign_queue(campaign, *, expected_revision=None, reject_past_schedule=False, batch_size=None):
     """Queue synchronously, or hand a large send-now audience to the scheduler.
 
     A statement timeout is re-raised as CampaignQueueTimeout so every caller
@@ -558,8 +629,11 @@ def request_campaign_queue(campaign, *, expected_revision=None, reject_past_sche
 
     try:
         result = queue_campaign(
-            campaign, expected_revision=expected_revision,
-            reject_past_schedule=reject_past_schedule, batch_size=batch_size, handoff_large=True,
+            campaign,
+            expected_revision=expected_revision,
+            reject_past_schedule=reject_past_schedule,
+            batch_size=batch_size,
+            handoff_large=True,
         )
     except DatabaseError as exc:
         if is_database_statement_timeout(exc):
@@ -567,8 +641,13 @@ def request_campaign_queue(campaign, *, expected_revision=None, reject_past_sche
         raise
     campaign.refresh_from_db()
     return QueueRequestResult(
-        campaign.pk, result.queued, not result.queued and not result.snapshotting, result.scheduled,
-        result.snapshotting, campaign.status, result.batch_count,
+        campaign.pk,
+        result.queued,
+        not result.queued and not result.snapshotting,
+        result.scheduled,
+        result.snapshotting,
+        campaign.status,
+        result.batch_count,
     )
 
 
@@ -588,8 +667,12 @@ def resume_campaign_send(campaign_id, *, batch_size=None):
         .order_by("id")
         .values_list("id", flat=True)
     )
+    # AC6: resume keeps owner/test first as well.
+    recipient_ids = _prioritize_ids_by_email(campaign_id, recipient_ids)
     payloads = _campaign_email_payloads(
-        campaign_id, recipient_ids, campaign_batch_size(len(recipient_ids), batch_size),
+        campaign_id,
+        recipient_ids,
+        campaign_batch_size(len(recipient_ids), batch_size),
     )
     send_correlation_id = uuid.uuid4()
     transaction.on_commit(lambda: _resume_enqueue_batches(send_correlation_id, payloads))
@@ -609,7 +692,11 @@ def _enqueue_scheduled_dispatch(dispatch_id):
     """
     try:
         with transaction.atomic():
-            dispatch = CampaignDispatch.objects.select_for_update(of=("self", "campaign")).select_related("campaign").get(pk=dispatch_id)
+            dispatch = (
+                CampaignDispatch.objects.select_for_update(of=("self", "campaign"))
+                .select_related("campaign")
+                .get(pk=dispatch_id)
+            )
             if dispatch.enqueued_at is not None:
                 return False
             if dispatch.campaign.status != CampaignStatus.CANCELLED:
@@ -619,7 +706,9 @@ def _enqueue_scheduled_dispatch(dispatch_id):
                         continue
                     result = _enqueue_campaign_batch(dispatch.correlation_id, payload)
                     CampaignDispatchBatch.objects.create(
-                        campaign=dispatch.campaign, batch_index=batch_index, task_id=result.id,
+                        campaign=dispatch.campaign,
+                        batch_index=batch_index,
+                        task_id=result.id,
                     )
             dispatch.enqueued_at = timezone.now()
             dispatch.last_error = ""
@@ -632,7 +721,9 @@ def _enqueue_scheduled_dispatch(dispatch_id):
 
 def recover_campaign_dispatches(*, limit=100):
     recovered = 0
-    for dispatch_id in CampaignDispatch.objects.filter(enqueued_at__isnull=True).order_by("id").values_list("id", flat=True)[:limit]:
+    for dispatch_id in (
+        CampaignDispatch.objects.filter(enqueued_at__isnull=True).order_by("id").values_list("id", flat=True)[:limit]
+    ):
         try:
             recovered += bool(_enqueue_scheduled_dispatch(dispatch_id))
         except Exception:
@@ -644,8 +735,11 @@ def dispatch_due_campaigns(*, now=None, limit=100):
     """Called by Relay's existing scheduler; delayed work is never fired early."""
     now = now or timezone.now()
     recover_campaign_dispatches(limit=limit)
-    due_ids = list(Campaign.objects.filter(status=CampaignStatus.SCHEDULED, scheduled_at__lte=now)
-                   .order_by("scheduled_at", "id").values_list("id", flat=True)[:limit])
+    due_ids = list(
+        Campaign.objects.filter(status=CampaignStatus.SCHEDULED, scheduled_at__lte=now)
+        .order_by("scheduled_at", "id")
+        .values_list("id", flat=True)[:limit]
+    )
     results = []
     for campaign_id in due_ids:
         try:
@@ -761,15 +855,26 @@ def record_batch_queued_events(campaign, recipient_ids, batch_id=""):
     if not recipient_ids:
         return 0
     already = EmailEvent.objects.filter(
-        campaign_recipient_id=OuterRef("pk"), event_type=EmailEventType.QUEUED,
+        campaign_recipient_id=OuterRef("pk"),
+        event_type=EmailEventType.QUEUED,
     )
-    return insert_select(EmailEvent, CampaignRecipient.objects.filter(
-        pk__in=list(recipient_ids), campaign_id=campaign.pk, status=CampaignRecipientStatus.PENDING,
-    ).filter(~Exists(already)), {
-        "campaign_id": campaign.pk, "campaign_recipient_id": F("pk"), "contact_id": F("contact_id"),
-        "client_id": campaign.client_id, "audience_id": campaign.audience_id,
-        "event_type": EmailEventType.QUEUED, "metadata": {"batch_id": batch_id} if batch_id else {},
-    })
+    return insert_select(
+        EmailEvent,
+        CampaignRecipient.objects.filter(
+            pk__in=list(recipient_ids),
+            campaign_id=campaign.pk,
+            status=CampaignRecipientStatus.PENDING,
+        ).filter(~Exists(already)),
+        {
+            "campaign_id": campaign.pk,
+            "campaign_recipient_id": F("pk"),
+            "contact_id": F("contact_id"),
+            "client_id": campaign.client_id,
+            "audience_id": campaign.audience_id,
+            "event_type": EmailEventType.QUEUED,
+            "metadata": {"batch_id": batch_id} if batch_id else {},
+        },
+    )
 
 
 def _sync_queue_max_recipients():
@@ -792,7 +897,9 @@ def _handoff_to_scheduler(locked_campaign, now, candidates):
     locked_campaign.save(update_fields=["status", "scheduled_at", "metadata", "updated_at"])
     logger.info(
         "campaign_queue_handoff campaign_id=%s candidates=%s threshold=%s",
-        locked_campaign.pk, candidates, _sync_queue_max_recipients(),
+        locked_campaign.pk,
+        candidates,
+        _sync_queue_max_recipients(),
     )
     return QueueCampaignResult(locked_campaign.id, True, 0, 0, 0, scheduled=False, snapshotting=True)
 
@@ -842,7 +949,8 @@ def _refresh_campaign_counts(campaign):
         delivered_count=Count("pk", filter=Q(delivered_at__isnull=False)),
         unique_open_count=Count("pk", filter=Q(first_opened_at__isnull=False)),
         unique_click_count=Count("pk", filter=Q(first_clicked_at__isnull=False)),
-        open_count=Sum("open_count"), click_count=Sum("click_count"),
+        open_count=Sum("open_count"),
+        click_count=Sum("click_count"),
     )
     for field, value in aggregate.items():
         setattr(campaign, field, value or 0)

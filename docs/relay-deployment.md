@@ -433,15 +433,17 @@ stop before their next SES call, within one in-flight call):
 
 ## Campaign capacity and PostgreSQL headroom
 
-The three campaign workers each have 2 CPU / 1 GiB, 32 sender threads and a
+The eight campaign workers each have 1 CPU / 1 GiB, 32 sender threads and a
 process-wide psycopg pool capped at **six PostgreSQL sockets**, including the
 main worker and task heartbeat. Sender threads return their checkout before
-SES network calls and limiter sleeps. This caps all three workers at 18
-connections even while 96 SES requests are in flight; the previous cap used
-42 connections including main/heartbeat. The configured account budget is
-still 240/s, shared across the workers and transactional lane (SES limit 250/s).
-The combined DEV/live worker CPU ceilings are 14.75 on the 16-vCPU host
-(previous budget <8); non-campaign lanes still total <7. These are CPU limits,
+SES network calls and limiter sleeps. This caps all eight workers at 48
+connections even while ~256 SES requests are in flight. The provider-events
+lane is capped at 3 consumers (down from 6): with pg-relay at 100 slots, six
+replicas left no headroom mid-send. The single speed knob is
+`RELAY_CAMPAIGN_SEND_RATE_PER_SECOND` (default 220/s, below the SES 250/s
+limit): it drives both the limiter budget and the per-worker concurrency, and
+the retired `RELAY_SES_MAX_SEND_RATE` / stale `CONCURRENCY=32` exports can no
+longer cap it from below. These are CPU limits,
 not reserved cores. Idle pool sockets shrink after 30 seconds. Other roles retain their existing
 connection configuration. Deployments without `RELAY_DB_POOL_MAX_SIZE` retain
 the twelve-thread safety cap. Never increase threads on an unpooled deployment.

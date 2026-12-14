@@ -74,9 +74,7 @@ AUTH_CLIENT_ID = os.environ.get("AUTH_CLIENT_ID", "")
 AUTH_CALLBACK_URL = os.environ.get("AUTH_CALLBACK_URL", "")
 AUTH_LOGOUT_URL = os.environ.get("AUTH_LOGOUT_URL", "")
 AUTH_ISSUER = os.environ.get("AUTH_ISSUER", "").rstrip("/")
-AUTH_JWKS_URL = os.environ.get(
-    "AUTH_JWKS_URL", f"{AUTH_ISSUER}/.well-known/jwks.json" if AUTH_ISSUER else ""
-)
+AUTH_JWKS_URL = os.environ.get("AUTH_JWKS_URL", f"{AUTH_ISSUER}/.well-known/jwks.json" if AUTH_ISSUER else "")
 # The restricted deployment runner supplies only database settings and SECRET_KEY.
 # This command checks DB ownership and migrations without serving HTTP.
 _database_preflight = Path(sys.argv[0]).name == "manage.py" and sys.argv[1:2] == ["db_preflight"]
@@ -119,9 +117,7 @@ INSTALLED_APPS = [
 # backend below is a configuration choice, not an import anywhere in `mailing`.
 TASKS = {
     "default": {
-        "BACKEND": os.environ.get(
-            "TASKS_BACKEND", "django_tasks_db.backend.DatabaseBackend"
-        ),
+        "BACKEND": os.environ.get("TASKS_BACKEND", "django_tasks_db.backend.DatabaseBackend"),
         # "transactional" = single sends + bulk-transactional fan-out, consumed
         # by the `worker` service, which never runs campaign batches;
         # "campaign" = campaign batches, consumed by exactly ONE
@@ -146,7 +142,9 @@ RELAY_TRANSACTIONAL_MAX_ATTEMPTS = max(1, int(os.environ.get("RELAY_TRANSACTIONA
 RELAY_TRANSACTIONAL_RETRY_BASE_SECONDS = max(1, int(os.environ.get("RELAY_TRANSACTIONAL_RETRY_BASE_SECONDS", "60")))
 RELAY_TRANSACTIONAL_RETRY_MAX_SECONDS = max(1, int(os.environ.get("RELAY_TRANSACTIONAL_RETRY_MAX_SECONDS", "900")))
 RELAY_TRANSACTIONAL_QUEUED_ALERT_MINUTES = max(1, int(os.environ.get("RELAY_TRANSACTIONAL_QUEUED_ALERT_MINUTES", "15")))
-RELAY_TRANSACTIONAL_ALERT_REPEAT_SECONDS = max(1, int(os.environ.get("RELAY_TRANSACTIONAL_ALERT_REPEAT_SECONDS", "300")))
+RELAY_TRANSACTIONAL_ALERT_REPEAT_SECONDS = max(
+    1, int(os.environ.get("RELAY_TRANSACTIONAL_ALERT_REPEAT_SECONDS", "300"))
+)
 # Provider-events tasks (SES webhook, inbound mail) retry transient DB errors
 # (deadlock, serialization failure, refused/closed connection, DNS miss):
 # first in-process, then as delayed tasks with bounded exponential backoff
@@ -167,9 +165,7 @@ RELAY_SES_WEBHOOK_MAX_CONCURRENCY = max(0, int(os.environ.get("RELAY_SES_WEBHOOK
 # gets an alert. The worker beats every HEARTBEAT seconds, so the lease must be
 # several beats long.
 RELAY_TASK_HEARTBEAT_SECONDS = max(1, int(os.environ.get("RELAY_TASK_HEARTBEAT_SECONDS", "30")))
-RELAY_TASK_LEASE_SECONDS = max(
-    RELAY_TASK_HEARTBEAT_SECONDS * 3, int(os.environ.get("RELAY_TASK_LEASE_SECONDS", "300"))
-)
+RELAY_TASK_LEASE_SECONDS = max(RELAY_TASK_HEARTBEAT_SECONDS * 3, int(os.environ.get("RELAY_TASK_LEASE_SECONDS", "300")))
 # Re-enqueue the still-PENDING recipients of a stale batch. OFF until WP1
 # (claim/send/finalize, SES call outside the transaction) is deployed: before
 # it, PENDING can mean "accepted by SES but rolled back", so a re-enqueue could
@@ -316,7 +312,10 @@ if DATABASES["default"]["ENGINE"].endswith("postgresql"):
             raise ValueError("RELAY_DB_POOL_MAX_SIZE must be between 3 and 6")
         DATABASES["default"]["CONN_MAX_AGE"] = 0
         DATABASES["default"]["OPTIONS"]["pool"] = {
-            "min_size": 0, "max_size": _pool_max, "max_idle": 30, "timeout": 10,
+            "min_size": 0,
+            "max_size": _pool_max,
+            "max_idle": 30,
+            "timeout": 10,
         }
     # Web processes only (set by gunicorn.conf.py): a request never waits more
     # than this on a row lock. It fails loudly instead of pinning a thread
@@ -329,8 +328,7 @@ if DATABASES["default"]["ENGINE"].endswith("postgresql"):
     _web_statement_timeout_ms = int(os.environ.get("RELAY_WEB_DB_STATEMENT_TIMEOUT_MS", "0") or 0)
     if _web_statement_timeout_ms > 0:
         DATABASES["default"]["OPTIONS"]["options"] = (
-            DATABASES["default"]["OPTIONS"].get("options", "")
-            + f" -c statement_timeout={_web_statement_timeout_ms}"
+            DATABASES["default"]["OPTIONS"].get("options", "") + f" -c statement_timeout={_web_statement_timeout_ms}"
         ).strip()
 
 # Long-running loops touch this after every iteration that reached the
@@ -409,8 +407,7 @@ DMARC_READER_ROLE_ARN = os.environ.get("DMARC_READER_ROLE_ARN", "")
 # coordinator enables it after reviewing a prod dry-run.
 RELAY_EVENT_ARCHIVE_ENABLED = bool_env("RELAY_EVENT_ARCHIVE_ENABLED", default=False)
 RELAY_EVENT_ARCHIVE_MAX_AGE_DAYS = int_env("RELAY_EVENT_ARCHIVE_MAX_AGE_DAYS", default=31)
-RELAY_EVENT_ARCHIVE_S3_BUCKET = os.environ.get(
-    "RELAY_EVENT_ARCHIVE_S3_BUCKET", "aishippinglabs.com-ses-emails")
+RELAY_EVENT_ARCHIVE_S3_BUCKET = os.environ.get("RELAY_EVENT_ARCHIVE_S3_BUCKET", "aishippinglabs.com-ses-emails")
 RELAY_EVENT_ARCHIVE_S3_PREFIX = os.environ.get("RELAY_EVENT_ARCHIVE_S3_PREFIX", "relay-event-archive/")
 # Optional scoped role for archive S3 writes (DMARC pattern); empty means the
 # runtime default chain (the scheduler's static keys on Contabo).
@@ -449,17 +446,13 @@ RELAY_PUBLIC_SUBSCRIBE_ORIGINS = frozenset(
     csv_env("RELAY_PUBLIC_SUBSCRIBE_ORIGINS", "https://datatalks.club,https://www.datatalks.club", allow_empty=True)
 )
 RELAY_PUBLIC_SUBSCRIBE_EMAIL_LIMIT = int(os.environ.get("RELAY_PUBLIC_SUBSCRIBE_EMAIL_LIMIT", "3"))
-RELAY_PUBLIC_SUBSCRIBE_EMAIL_WINDOW_SECONDS = int(
-    os.environ.get("RELAY_PUBLIC_SUBSCRIBE_EMAIL_WINDOW_SECONDS", "3600")
-)
+RELAY_PUBLIC_SUBSCRIBE_EMAIL_WINDOW_SECONDS = int(os.environ.get("RELAY_PUBLIC_SUBSCRIBE_EMAIL_WINDOW_SECONDS", "3600"))
 # Single-opt-in public lists also limit signups per client IP. The IP is the
 # Nth entry from the right of X-Forwarded-For (N = trusted proxy hops). Prod is
 # client -> CloudFront -> ALB -> app: the ALB appends the CloudFront edge, so
 # the client is 2nd from the right.
 RELAY_PUBLIC_SUBSCRIBE_IP_LIMIT = int(os.environ.get("RELAY_PUBLIC_SUBSCRIBE_IP_LIMIT", "10"))
-RELAY_PUBLIC_SUBSCRIBE_IP_WINDOW_SECONDS = int(
-    os.environ.get("RELAY_PUBLIC_SUBSCRIBE_IP_WINDOW_SECONDS", "3600")
-)
+RELAY_PUBLIC_SUBSCRIBE_IP_WINDOW_SECONDS = int(os.environ.get("RELAY_PUBLIC_SUBSCRIBE_IP_WINDOW_SECONDS", "3600"))
 RELAY_PUBLIC_SUBSCRIBE_TRUSTED_PROXY_HOPS = int(os.environ.get("RELAY_PUBLIC_SUBSCRIBE_TRUSTED_PROXY_HOPS", "2"))
 # Trusted proxy hops for client_ip() on tracking opens/clicks. Prod is
 # client -> CloudFront -> Coolify Traefik -> gunicorn (2 hops).
@@ -508,10 +501,23 @@ DEDUPE_RETENTION_DAYS = int_env("RELAY_DEDUPE_RETENTION_DAYS", default=90)
 
 # Global account-wide SES token bucket (mailing/ses_rate_limiter.py): every SES
 # send path acquires a permit here, so K sender processes share one budget.
-# The account budget defaults to 240/s against an SES MaxSendRate of 250/s
-# (leaving 10/s headroom for transactional mail) and is clamped to the SES
-# MaxSendRate discovered via GetAccount when reachable.
-SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND = float_env("RELAY_SES_ACCOUNT_MAX_SEND_RATE", default=240.0)
+# Single speed knob: RELAY_CAMPAIGN_SEND_RATE_PER_SECOND (default 220/s, below
+# the SES MaxSendRate of 250/s). It drives both the limiter budget and the
+# per-worker sender concurrency (see CAMPAIGN_SEND_CONCURRENCY below), so one
+# Relay setting controls the whole send speed. Legacy per-lane caps
+# (RELAY_SES_MAX_SEND_RATE) are retired and ignored; a stale value only warns.
+CAMPAIGN_SEND_RATE_PER_SECOND = float_env("RELAY_CAMPAIGN_SEND_RATE_PER_SECOND", default=220.0)
+SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND = float_env(
+    "RELAY_SES_ACCOUNT_MAX_SEND_RATE",
+    default=CAMPAIGN_SEND_RATE_PER_SECOND,
+)
+if os.environ.get("RELAY_SES_MAX_SEND_RATE", "").strip():
+    warnings.warn(
+        "RELAY_SES_MAX_SEND_RATE is retired and ignored; set "
+        "RELAY_CAMPAIGN_SEND_RATE_PER_SECOND (or RELAY_SES_ACCOUNT_MAX_SEND_RATE).",
+        RuntimeWarning,
+        stacklevel=2,
+    )
 # Burst headroom in messages; 0 means rate/5 (never more than a second of sends).
 SES_LIMITER_BURST_MESSAGES = float_env("RELAY_SES_LIMITER_BURST_MESSAGES", default=0.0)
 # Sends of kind="transactional" may overdraw the bucket by this many messages,
@@ -543,7 +549,12 @@ CAMPAIGN_MIN_BATCH_SIZE = int_env("RELAY_CAMPAIGN_MIN_BATCH_SIZE", default=50)
 # Send-now campaigns with more candidate contacts than this are queued by the
 # scheduler instead of inside the web request (statement/CLI timeouts).
 CAMPAIGN_SYNC_QUEUE_MAX_RECIPIENTS = int_env("RELAY_CAMPAIGN_SYNC_QUEUE_MAX_RECIPIENTS", default=10000)
-# SES calls in flight per batch worker. Measured (fake SES, 240 ms/call,
+# SES calls in flight per batch worker. Driven by the single speed knob above:
+# the default is derived from CAMPAIGN_SEND_RATE_PER_SECOND so one setting
+# controls both the limiter budget and the sender concurrency. An explicit
+# RELAY_CAMPAIGN_SEND_CONCURRENCY still wins upward, but it can never drag the
+# workers below what the configured rate needs (a stale CONCURRENCY=32 export
+# must not cap a 220/s send). Measured (fake SES, 240 ms/call,
 # limiter off, pool 6): 16 threads x chunk 5 -> ~56/s per process,
 # 22 x chunk 20 -> ~79/s, 24 x chunk 20 -> ~81/s, 32 x chunk 20 -> ~107/s.
 # SendBulkEmail was rejected: every message is personalized MIME (per-recipient
@@ -551,10 +562,18 @@ CAMPAIGN_SYNC_QUEUE_MAX_RECIPIENTS = int_env("RELAY_CAMPAIGN_SYNC_QUEUE_MAX_RECI
 # still render per recipient while forcing a rewrite of per-recipient error
 # classification and duplicate guards. Raising concurrency keeps identical
 # delivery semantics. Prod runs 8 campaign workers x 32 (~256 in flight),
-# which covers the 240/s account budget at ~500 ms per SES call (Weekly #306
+# which covers the 220/s account budget at ~500 ms per SES call (Weekly #306
 # load proofs 358/359 held ~130/s at 8x25/pool 3; pool queueing and claim
 # commits were the remaining per-email cost).
-CAMPAIGN_SEND_CONCURRENCY = int_env("RELAY_CAMPAIGN_SEND_CONCURRENCY", default=32)
+_CAMPAIGN_SEND_CONCURRENCY_ENV = int_env("RELAY_CAMPAIGN_SEND_CONCURRENCY", default=0)
+# 8 prod campaign workers share the budget; one thread sustains ~1/s at ~1 s
+# per SES call worst case, so need at least rate/8 threads each (min 16, max 64).
+_CAMPAIGN_CONCURRENCY_FOR_RATE = max(16, min(64, -(-int(CAMPAIGN_SEND_RATE_PER_SECOND) // 8)))
+CAMPAIGN_SEND_CONCURRENCY = (
+    max(_CAMPAIGN_SEND_CONCURRENCY_ENV, _CAMPAIGN_CONCURRENCY_FOR_RATE)
+    if _CAMPAIGN_SEND_CONCURRENCY_ENV
+    else _CAMPAIGN_CONCURRENCY_FOR_RATE
+)
 # Claim-send-finalize (mailing.services.campaign_sender): rows claimed per UPDATE, how long a
 # SENDING claim may live before it becomes UNKNOWN, and how long a SIGTERM drain waits for
 # in-flight SES calls (keep below the Docker stop timeout). Chunk 100 claims a
@@ -576,9 +595,9 @@ SQS_AISL_SES_WEBHOOKS_QUEUE_URL = os.environ.get("SQS_AISL_SES_WEBHOOKS_QUEUE_UR
 AISL_SES_FORWARD_ENABLED = bool_env("AISL_SES_FORWARD_ENABLED", default=False)
 AISL_SES_WEBHOOK_URL = os.environ.get("AISL_SES_WEBHOOK_URL", "https://aishippinglabs.com/api/ses-events")
 AISL_SES_WEBHOOK_SECRET_ARN = os.environ.get("AISL_SES_WEBHOOK_SECRET_ARN", "")
-AISL_SES_TOPIC_ARNS = tuple(filter(None, (
-    value.strip() for value in os.environ.get("AISL_SES_TOPIC_ARNS", "").split(",")
-)))
+AISL_SES_TOPIC_ARNS = tuple(
+    filter(None, (value.strip() for value in os.environ.get("AISL_SES_TOPIC_ARNS", "").split(",")))
+)
 
 # Only transport IDs and acknowledgement status are logged by this adapter.
 LOGGING = {

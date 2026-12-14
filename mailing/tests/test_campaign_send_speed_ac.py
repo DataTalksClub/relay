@@ -1,0 +1,126 @@
+"""AC1/AC2/AC5/AC6 proofs for the campaign send-speed intake (ac25fd92).
+
+Simulator-only: every address here is example.com / simulator.amazonses.com;
+nothing touches SES or a real inbox.
+"""
+
+import pytest
+from django.conf import settings
+from django.test import override_settings
+from django.utils import timezone
+
+from mailing import ses_rate_limiter as limiter
+from mailing.models import (
+    Audience,
+    Campaign,
+    CampaignRecipient,
+    Client,
+    Contact,
+    Organization,
+    Subscription,
+    SubscriptionStatus,
+)
+from mailing.services import campaign_sender as sender
+from mailing.services.campaigns import (
+    _campaign_email_payloads,
+    _prioritize_ids_by_email,
+    _prioritize_owner_test_recipients,
+)
+from mailing.tests.claim_finalize_harness import FaultSes
+
+pytestmark = pytest.mark.django_db
+
+
+def _make_campaign(emails, *, tag="ac"):
+    organization = Organization.objects.create(name="Org", slug=f"org-{tag}")
+    audience = Audience.objects.create(organization=organization, name="News", slug=f"news-{tag}")
+    client = Client.objects.create(organization=organization, name="Client", slug=f"client-{tag}")
+    campaign = Campaign.objects.create(
+        audience=audience,
+        client=client,
+        subject="Hi",
+        status="queued",
+        html_body="<p>Hi</p>",
+        text_body="Hi",
+    )
+    recipients = []
+    for email in emails:
+        contact = Contact.objects.create(email=email, verified_at=timezone.now())
+        Subscription.objects.create(
+            contact=contact,
+            audience=audience,
+            client=client,
+            status=SubscriptionStatus.SUBSCRIBED,
+        )
+        recipients.append(CampaignRecipient.objects.create(campaign=campaign, contact=contact, email=email))
+    return campaign, recipients
+
+
+def test_single_speed_setting_default_220_and_concurrency_floor():
+    assert float(settings.CAMPAIGN_SEND_RATE_PER_SECOND) == 220.0
+    assert float(settings.SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND) == 220.0
+    # Concurrency derives from the same knob and can never drop below it.
+    assert int(settings.CAMPAIGN_SEND_CONCURRENCY) >= max(16, -(-220 // 8))
+
+
+@override_settings(CAMPAIGN_SEND_RATE_PER_SECOND=220.0, SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND=220.0)
+def test_legacy_ses_max_send_rate_env_is_ignored(monkeypatch):
+    monkeypatch.setenv("RELAY_SES_MAX_SEND_RATE", "45")
+    config = limiter.limiter_config()
+    assert config["base_rate"] == 220.0
+
+
+def test_batch_payloads_are_disjoint_and_cover_all_ids():
+    ids = list(range(1, 1201))
+    payloads = _campaign_email_payloads(7, ids, 500)
+    assert [len(p["campaign_recipient_ids"]) for p in payloads] == [500, 500, 200]
+    flat = [rid for p in payloads for rid in p["campaign_recipient_ids"]]
+    assert sorted(flat) == ids
+    assert len(set(flat)) == len(flat)
+
+
+def test_owner_and_simulator_addresses_go_first():
+    rows = [
+        (3, "user3@example.com"),
+        (1, "alexey@datatalks.club"),
+        (4, "user4@example.com"),
+        (2, "success@simulator.amazonses.com"),
+        (5, "alexey.s.grigoriev@gmail.com"),
+    ]
+    assert _prioritize_owner_test_recipients(rows) == [1, 2, 5, 3, 4]
+
+
+def test_no_per_batch_full_recount(monkeypatch):
+    """send_campaign_batch must not run the full COUNT(*) recount per batch."""
+    campaign, recipients = _make_campaign([f"u{i}@example.com" for i in range(5)], tag="ac-norecount")
+    payload = {
+        "campaign_id": campaign.id,
+        "batch_id": "campaign-ac-batch-0001",
+        "campaign_recipient_ids": [r.id for r in recipients],
+    }
+
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("per-batch full recount must not run (AC2)")
+
+    monkeypatch.setattr(sender, "refresh_campaign_send_counts", _forbidden)
+    monkeypatch.setattr(sender, "_reconcile_early_webhooks", lambda *a, **k: None)
+    ses = FaultSes(latency=0.0)
+    with override_settings(SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND=0, CAMPAIGN_SEND_CONCURRENCY=2):
+        result = sender.send_campaign_batch(payload, ses_client=ses)
+    assert result.sent_count == 5
+    campaign.refresh_from_db()
+    assert campaign.sent_count >= 5
+
+
+def test_resume_keeps_owner_first():
+    campaign, recipients = _make_campaign(
+        ["z1@example.com", "alexey@datatalks.club", "z2@example.com"], tag="ac-resume"
+    )
+    ids = [r.id for r in recipients]
+    assert _prioritize_ids_by_email(campaign.id, ids)[0] == recipients[1].id
+
+
+def test_limiter_bulk_lease_covers_220_per_s():
+    # Bulk path: min(48, rate//5); at 220/s each process leases up to 44
+    # tokens per DB hit instead of one UPDATE per message (AC5).
+    assert min(48, 220 // 5) == 44

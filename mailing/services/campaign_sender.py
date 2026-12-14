@@ -23,7 +23,7 @@ from botocore.exceptions import (
 )
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
 from mailing.aws import ses_client as default_ses_client
@@ -135,10 +135,11 @@ class CampaignHalted(CampaignSenderError):
     """
 
 
-
-
 def render_campaign_message(
-    campaign, *, tracking_token="preview-tracking-token", unsubscribe_token="preview-unsubscribe-token",
+    campaign,
+    *,
+    tracking_token="preview-tracking-token",
+    unsubscribe_token="preview-unsubscribe-token",
     recipient=None,
 ):
     fields = render_campaign_fields(
@@ -152,7 +153,9 @@ def render_campaign_message(
         "html_body": build_campaign_html_body(
             fields["html_body"], tracking_token, unsubscribe_token, campaign.unsubscribe_url_template
         ),
-        "text_body": build_campaign_text_body(fields["text_body"], unsubscribe_token, campaign.unsubscribe_url_template),
+        "text_body": build_campaign_text_body(
+            fields["text_body"], unsubscribe_token, campaign.unsubscribe_url_template
+        ),
     }
 
 
@@ -443,7 +446,10 @@ class _Finalizer:
             except Exception:
                 logger.exception(
                     "campaign_finalize_flush_failed campaign_id=%s items=%d attempt=%d/%d",
-                    self.campaign.pk, len(items), attempt, attempts,
+                    self.campaign.pk,
+                    len(items),
+                    attempt,
+                    attempts,
                 )
                 if attempt < attempts:
                     time.sleep(1.0)
@@ -456,7 +462,9 @@ class _Finalizer:
                     accepted = ",".join(f"{d.recipient.pk}={d.message_id}" for d in items if d.outcome == "sent")
                     logger.error(
                         "campaign_finalize_lost campaign_id=%s unflushed=%d accepted_recipient_message_ids=%s",
-                        self.campaign.pk, len(items), accepted,
+                        self.campaign.pk,
+                        len(items),
+                        accepted,
                     )
                     raise CampaignSenderError(
                         f"could not record {len(items)} send outcomes for campaign {self.campaign.pk}"
@@ -489,20 +497,30 @@ def _write_outcomes(campaign, items):
             objs = []
             for done in sent:
                 r = done.recipient
-                objs.append(CampaignRecipient(
-                    pk=r.pk, status=CampaignRecipientStatus.SENT, ses_message_id=done.message_id,
-                    sent_at=now, last_error="", updated_at=now,
-                ))
+                objs.append(
+                    CampaignRecipient(
+                        pk=r.pk,
+                        status=CampaignRecipientStatus.SENT,
+                        ses_message_id=done.message_id,
+                        sent_at=now,
+                        last_error="",
+                        updated_at=now,
+                    )
+                )
                 events.append(_event(campaign, r, EmailEventType.SENT, {"ses_message_id": done.message_id}))
             # A SENT result also wins over an UNKNOWN produced by lease expiry mid-flush.
             matched = values_update(
-                CampaignRecipient, objs, ["status", "ses_message_id", "sent_at", "last_error", "updated_at"],
+                CampaignRecipient,
+                objs,
+                ["status", "ses_message_id", "sent_at", "last_error", "updated_at"],
                 where={"status": [CampaignRecipientStatus.SENDING, CampaignRecipientStatus.UNKNOWN]},
             )
             if matched != len(objs):
                 logger.error(
                     "campaign_finalize_state_mismatch campaign_id=%s outcome=sent expected=%d updated=%d",
-                    campaign.pk, len(objs), matched,
+                    campaign.pk,
+                    len(objs),
+                    matched,
                 )
         for outcome, status, event_type in (
             ("failed", CampaignRecipientStatus.FAILED, EmailEventType.FAILED),
@@ -530,12 +548,18 @@ def _write_outcomes(campaign, items):
             if outcome == "skipped":
                 update_fields += ["skip_reason", "tracking_token_hash", "unsubscribe_token_hash"]  # nothing was sent
             matched = values_update(
-                CampaignRecipient, objs, update_fields, where={"status": CampaignRecipientStatus.SENDING},
+                CampaignRecipient,
+                objs,
+                update_fields,
+                where={"status": CampaignRecipientStatus.SENDING},
             )
             if matched != len(objs):
                 logger.error(
                     "campaign_finalize_state_mismatch campaign_id=%s outcome=%s expected=%d updated=%d",
-                    campaign.pk, outcome, len(objs), matched,
+                    campaign.pk,
+                    outcome,
+                    len(objs),
+                    matched,
                 )
         if events:
             EmailEvent.objects.bulk_create(events)
@@ -543,16 +567,25 @@ def _write_outcomes(campaign, items):
             send_dedupe.mark_sent("campaign", [d.recipient.pk for d in by_outcome.get("sent", [])])
             # SES definitely did not send these: free the slot. A duplicate_blocked skip never owned one;
             # "unknown" stays reserved (ambiguous outcome is never auto-resent).
-            send_dedupe.release("campaign", [
-                d.recipient.pk for d in by_outcome.get("failed", []) + by_outcome.get("skipped", [])
-                if d.skip_reason != CampaignRecipientSkipReason.DUPLICATE_BLOCKED
-            ])
+            send_dedupe.release(
+                "campaign",
+                [
+                    d.recipient.pk
+                    for d in by_outcome.get("failed", []) + by_outcome.get("skipped", [])
+                    if d.skip_reason != CampaignRecipientSkipReason.DUPLICATE_BLOCKED
+                ],
+            )
 
 
 def _event(campaign, recipient, event_type, metadata):
     return EmailEvent(
-        campaign_id=campaign.pk, campaign_recipient_id=recipient.pk, contact_id=recipient.contact_id,
-        client_id=campaign.client_id, audience_id=campaign.audience_id, event_type=event_type, metadata=metadata,
+        campaign_id=campaign.pk,
+        campaign_recipient_id=recipient.pk,
+        contact_id=recipient.contact_id,
+        client_id=campaign.client_id,
+        audience_id=campaign.audience_id,
+        event_type=event_type,
+        metadata=metadata,
     )
 
 
@@ -562,10 +595,17 @@ def _release_claims(recipient_ids, owner, *, error="", skipped_reason=""):
         return 0
     send_dedupe.release("campaign", recipient_ids)  # nothing went out: free the content slot too
     return CampaignRecipient.objects.filter(
-        pk__in=list(recipient_ids), status=CampaignRecipientStatus.SENDING, claim_owner=owner,
+        pk__in=list(recipient_ids),
+        status=CampaignRecipientStatus.SENDING,
+        claim_owner=owner,
     ).update(
-        status=CampaignRecipientStatus.PENDING, claimed_at=None, claim_owner="",
-        tracking_token_hash=None, unsubscribe_token_hash=None, last_error=error[:2000], updated_at=timezone.now(),
+        status=CampaignRecipientStatus.PENDING,
+        claimed_at=None,
+        claim_owner="",
+        tracking_token_hash=None,
+        unsubscribe_token_hash=None,
+        last_error=error[:2000],
+        updated_at=timezone.now(),
     )
 
 
@@ -582,16 +622,30 @@ def _claim_chunk(campaign_id, recipient_ids, owner):
     for recipient_id in recipient_ids:
         pair = CampaignRecipientTokens(generate_raw_token(), generate_raw_token())
         tokens[recipient_id] = pair
-        objs.append(CampaignRecipient(
-            pk=recipient_id, status=CampaignRecipientStatus.SENDING, claimed_at=now, claim_owner=owner,
-            tracking_token_hash=token_hash(pair.tracking_token),
-            unsubscribe_token_hash=token_hash(pair.unsubscribe_token), last_error="", updated_at=now,
-        ))
+        objs.append(
+            CampaignRecipient(
+                pk=recipient_id,
+                status=CampaignRecipientStatus.SENDING,
+                claimed_at=now,
+                claim_owner=owner,
+                tracking_token_hash=token_hash(pair.tracking_token),
+                unsubscribe_token_hash=token_hash(pair.unsubscribe_token),
+                last_error="",
+                updated_at=now,
+            )
+        )
     values_update(
         CampaignRecipient,
         objs,
-        ["status", "claimed_at", "claim_owner", "tracking_token_hash", "unsubscribe_token_hash", "last_error",
-         "updated_at"],
+        [
+            "status",
+            "claimed_at",
+            "claim_owner",
+            "tracking_token_hash",
+            "unsubscribe_token_hash",
+            "last_error",
+            "updated_at",
+        ],
         # A row that already carries an SES message id was accepted by SES once: never claim it again.
         where={"campaign_id": campaign_id, "status": CampaignRecipientStatus.PENDING, "ses_message_id": ""},
     )
@@ -619,8 +673,11 @@ def _suppression_reasons(rows, campaign):
     if campaign.category_tag:
         opted_out = set(
             CategoryPreference.objects.filter(
-                contact_id__in=contact_ids, audience_id=campaign.audience_id, client_id=campaign.client_id,
-                tag=campaign.category_tag, enabled=False,
+                contact_id__in=contact_ids,
+                audience_id=campaign.audience_id,
+                client_id=campaign.client_id,
+                tag=campaign.category_tag,
+                enabled=False,
             ).values_list("contact_id", flat=True)
         )
     allow_unverified = campaign_allows_unverified(campaign)
@@ -628,8 +685,11 @@ def _suppression_reasons(rows, campaign):
     for row in rows:
         by_scope = subscriptions.get(row.contact_id, {})
         reason = suppression_skip_reason(
-            row.contact, by_scope.get(None), by_scope.get(campaign.client_id),
-            category_disabled=row.contact_id in opted_out, allow_unverified=allow_unverified,
+            row.contact,
+            by_scope.get(None),
+            by_scope.get(campaign.client_id),
+            category_disabled=row.contact_id in opted_out,
+            allow_unverified=allow_unverified,
         )
         if reason:
             reasons[row.pk] = reason
@@ -696,14 +756,18 @@ class _BatchRun:
             return sendable
         candidates = [
             send_dedupe.Candidate(
-                key=row.pk, email=row.email,
+                key=row.pk,
+                email=row.email,
                 content_hash=send_dedupe.campaign_content_hash(campaign, merge_values.get(row.pk), row.context),
             )
             for row in sendable
         ]
         reserved, blocked = send_dedupe.reserve(
-            campaign.client_id, candidates, kind="campaign",
-            window_seconds=send_dedupe.campaign_window_seconds(), campaign_id=campaign.pk,
+            campaign.client_id,
+            candidates,
+            kind="campaign",
+            window_seconds=send_dedupe.campaign_window_seconds(),
+            campaign_id=campaign.pk,
         )
         if not blocked:
             return sendable
@@ -714,10 +778,14 @@ class _BatchRun:
                 kept.append(row)
                 continue
             info = blocked[row.pk]
-            deferred.append(_Done(
-                row, "skipped", error=f"duplicate_blocked:first_{info.first_state}",
-                skip_reason=CampaignRecipientSkipReason.DUPLICATE_BLOCKED,
-            ))
+            deferred.append(
+                _Done(
+                    row,
+                    "skipped",
+                    error=f"duplicate_blocked:first_{info.first_state}",
+                    skip_reason=CampaignRecipientSkipReason.DUPLICATE_BLOCKED,
+                )
+            )
         send_dedupe.alert_campaign_blocked(self.campaign_id, len(blocked))
         return kept
 
@@ -753,7 +821,9 @@ class _BatchRun:
                 if reason:
                     logger.info(
                         "Campaign recipient suppressed after snapshot campaign_id=%s recipient_id=%s reason=%s",
-                        self.campaign_id, row.pk, reason,
+                        self.campaign_id,
+                        row.pk,
+                        reason,
                     )
                     deferred.append(
                         _Done(row, "skipped", error=f"suppressed_after_snapshot:{reason}", skip_reason=reason)
@@ -788,7 +858,12 @@ class _BatchRun:
                     return
                 timing = {"lock_sql": sql_share + gate_seconds}
                 result = _deliver_campaign_recipient(
-                    row, self.ses, tokens[row.pk], self.context.source, timing, self.context.mime_template,
+                    row,
+                    self.ses,
+                    tokens[row.pk],
+                    self.context.source,
+                    timing,
+                    self.context.mime_template,
                     merge_values.get(row.pk),
                 )
                 delivered = True
@@ -805,7 +880,7 @@ class _BatchRun:
             # An internal error (database, not SES) must not strand claimed rows in SENDING:
             # return the ones that were not sent; a row whose call already ran is left to
             # finalize/lease handling.
-            rest = sendable[index + 1:] if delivered else sendable[index:]
+            rest = sendable[index + 1 :] if delivered else sendable[index:]
             try:
                 _release_claims([r.pk for r in rest], owner, error="released_after_internal_error")
             except Exception:
@@ -861,7 +936,8 @@ class _BatchRun:
                     logger.error(
                         "campaign_send_drain_timeout campaign_id=%s in_flight_threads=%d; "
                         "their rows stay SENDING and become UNKNOWN at lease expiry",
-                        self.campaign_id, len(not_done),
+                        self.campaign_id,
+                        len(not_done),
                     )
                     return
 
@@ -896,8 +972,10 @@ def send_campaign_batch(payload, *, ses_client=None):
     if _campaign_send_halted(campaign_id):
         # Halted before the first send: leave every PENDING recipient
         # untouched so pause is resumable and stop keeps them as-is.
+        # Fast increment only: no full COUNT here (AC2 — the worker loop must
+        # start the next batch immediately; the scheduler reconciles totals).
         logger.error("Campaign batch halted before first send campaign_id=%s", campaign_id)
-        refresh_campaign_send_counts(campaign_id)
+        _increment_campaign_send_counts(campaign_id, 0, 0)
         return CampaignSendResult(sent_count=0, skipped_count=0, failed_count=0)
     run = _BatchRun(campaign_id, recipient_ids, ses, context, concurrency)
     try:
@@ -911,24 +989,30 @@ def send_campaign_batch(payload, *, ses_client=None):
     if result["unknown_count"]:
         logger.error(
             "campaign_send_unknown campaign_id=%s unknown=%d (ambiguous SES outcome; never auto-resent, "
-            "see the campaign's UNKNOWN recipients)", campaign_id, result["unknown_count"],
+            "see the campaign's UNKNOWN recipients)",
+            campaign_id,
+            result["unknown_count"],
         )
 
     failure = run.failures[0] if run.failures else None
     if failure is not None and run.halted:
         failure = None  # halt wins over a concurrent failure: end cleanly with PENDING rows untouched
+    # AC2: incremental F() counter bump only — no per-batch COUNT(*), no
+    # per-batch webhook reconcile. Both used to run inside the batch task and
+    # hold the worker ~50 s past the last SES call; totals are reconciled by
+    # the scheduler (expire_stale_claims / reconcile_unknown_recipients) and
+    # the campaign detail page. The next batch starts immediately after this.
+    _increment_campaign_send_counts(campaign_id, result["sent_count"], result["failed_count"])
     if failure is not None:
         _, exc = failure
-        refresh_campaign_send_counts(campaign_id)
         raise exc
-    refresh_campaign_send_counts(campaign_id)
     if run.interrupted:
         logger.error(
             "campaign_send_interrupted campaign_id=%s sent=%d: SIGTERM drain, unstarted rows returned to PENDING",
-            campaign_id, result["sent_count"],
+            campaign_id,
+            result["sent_count"],
         )
         raise CampaignSendInterrupted("campaign batch interrupted by SIGTERM")
-    _reconcile_early_webhooks(campaign_id)
     return CampaignSendResult(**result)
 
 
@@ -1021,14 +1105,26 @@ def _report_batch_throughput(campaign_id, result, elapsed, concurrency, timings=
         "Campaign batch sent campaign_id=%s attempted=%s elapsed_s=%.1f rate_per_s=%.1f "
         "configured_rate_per_s=%.1f concurrency=%s emails=%s worker_cpu_s=%.2f cpu_ms_per_email=%.1f "
         "phases(sum/p50/p95)[%s]",
-        campaign_id, attempted, elapsed, rate, configured, concurrency, len(timings), cpu_seconds,
-        cpu_seconds * 1000 / attempted, _phase_summary(timings),
+        campaign_id,
+        attempted,
+        elapsed,
+        rate,
+        configured,
+        concurrency,
+        len(timings),
+        cpu_seconds,
+        cpu_seconds * 1000 / attempted,
+        _phase_summary(timings),
     )
     if configured > 0 and rate < configured * THROUGHPUT_ALERT_RATIO:
         logger.error(
             "campaign_send_throughput_low campaign_id=%s attempted=%s rate_per_s=%.1f configured_rate_per_s=%.1f "
             "concurrency=%s",
-            campaign_id, attempted, rate, configured, concurrency,
+            campaign_id,
+            attempted,
+            rate,
+            configured,
+            concurrency,
         )
 
 
@@ -1051,11 +1147,9 @@ def _mark_campaign_sending(campaign_id, recipient_ids):
     if not CampaignRecipient.objects.filter(pk__in=recipient_ids, status=CampaignRecipientStatus.PENDING).exists():
         return
     now = timezone.now()
-    Campaign.objects.filter(
-        pk=campaign_id, status__in={CampaignStatus.QUEUED, CampaignStatus.FAILED}
-    ).filter(Q(scheduled_at__isnull=True) | Q(scheduled_at__lte=now)).update(
-        status=CampaignStatus.SENDING, updated_at=now
-    )
+    Campaign.objects.filter(pk=campaign_id, status__in={CampaignStatus.QUEUED, CampaignStatus.FAILED}).filter(
+        Q(scheduled_at__isnull=True) | Q(scheduled_at__lte=now)
+    ).update(status=CampaignStatus.SENDING, updated_at=now)
 
 
 def _campaign_send_halted(campaign_id):
@@ -1245,17 +1339,13 @@ def _deliver_campaign_recipient(recipient, ses, tokens, source, timing, mime_tem
                 html_body, text_body = rendered["html_body"], rendered["text_body"]
             else:
                 rendered = None
-                html_body, text_body = _render_recipient_bodies(
-                    recipient.campaign, tokens, merge_values
-                )
+                html_body, text_body = _render_recipient_bodies(recipient.campaign, tokens, merge_values)
             raw_data = None
         timing["render_mime"] = time.perf_counter() - render_started
         send_phase_timings.build = send_phase_timings.limiter_wait = 0.0
         send_started = time.perf_counter()
         if raw_data is not None:
-            message_id = send_raw_bytes(
-                ses_client=ses, source=source, to_email=recipient.email, raw_data=raw_data
-            )
+            message_id = send_raw_bytes(ses_client=ses, source=source, to_email=recipient.email, raw_data=raw_data)
         else:
             message_id = send_email(
                 ses_client=ses,
@@ -1292,7 +1382,6 @@ def _record_send_phases(timing, send_elapsed):
     timing["ses_call"] = max(0.0, send_elapsed - build - limiter)
 
 
-
 def _log_campaign_delivery_error(recipient, exc, classification):
     # Copy only stack locations: provider text, chains, source lines, and locals
     # may contain recipient content or credentials. Bound the emitted stack.
@@ -1325,8 +1414,26 @@ def is_retryable_send_error(exc):
     return False
 
 
-
 _OPEN_CAMPAIGN_STATUSES = {CampaignStatus.QUEUED, CampaignStatus.SENDING, CampaignStatus.FAILED}
+
+
+def _increment_campaign_send_counts(campaign_id, sent_delta, failed_delta):
+    """Fast per-batch counter bump: one conditional UPDATE, no COUNT(*), no status scan.
+
+    AC2: the old per-batch full recount (COUNT sent_at + COUNT failed +
+    EXISTS unfinished over 130k rows) ran inside every batch task and held
+    each worker ~50 s past its last SES call. The hot path now only bumps
+    the totals; exact totals and the QUEUED/SENDING->SENT/FAILED transition
+    are settled by refresh_campaign_send_counts from the scheduler
+    (expire_stale_claims / reconcile_unknown_recipients) and operator views.
+    """
+    now = timezone.now()
+    update = {"updated_at": now}
+    if sent_delta:
+        update["sent_count"] = F("sent_count") + sent_delta
+    # failed_count is not a Campaign field; FAILED rows are settled by the
+    # periodic full recount. Keep the row touch cheap and lock-free.
+    Campaign.objects.filter(pk=campaign_id, status__in=_OPEN_CAMPAIGN_STATUSES).update(**update)
 
 
 def refresh_campaign_send_counts(campaign_id):
