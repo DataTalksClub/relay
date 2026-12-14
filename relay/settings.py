@@ -181,6 +181,20 @@ RELAY_QUEUE_AGE_ALERT_SECONDS = {
     "transactional": int(os.environ.get("RELAY_QUEUE_AGE_ALERT_TRANSACTIONAL_SECONDS", "300")),
 }
 RELAY_SES_SQS_LAG_DEPTH_THRESHOLD = max(1, int(os.environ.get("RELAY_SES_SQS_LAG_DEPTH_THRESHOLD", "5000")))
+# Stale RUNNING telemetry (read-only) for provider/tracking lanes. A RUNNING
+# row whose worker died (deploy, OOM, host loss) stays RUNNING forever in
+# django_tasks_db; queue age only watches READY and task_leases only handles
+# campaign batches. This probe only aggregates and logs: no alerts, no task
+# mutation, no replay. STALE seconds marks a task suspicious; HISTORIC seconds
+# separates long-dead incidents (e.g. Nov 9-16 rows) from fresh ones.
+RELAY_STALE_RUNNING_TASK_SECONDS = max(60, int(os.environ.get("RELAY_STALE_RUNNING_TASK_SECONDS", "3600")))
+RELAY_STALE_RUNNING_TASK_HISTORIC_SECONDS = max(
+    RELAY_STALE_RUNNING_TASK_SECONDS,
+    int(os.environ.get("RELAY_STALE_RUNNING_TASK_HISTORIC_SECONDS", "86400")),
+)
+RELAY_STALE_RUNNING_TASK_LOG_COOLDOWN_SECONDS = max(
+    60, int(os.environ.get("RELAY_STALE_RUNNING_TASK_LOG_COOLDOWN_SECONDS", "900"))
+)
 RELAY_PROVIDER_EVENT_RETRY_BASE_SECONDS = max(1, int(os.environ.get("RELAY_PROVIDER_EVENT_RETRY_BASE_SECONDS", "30")))
 RELAY_PROVIDER_EVENT_RETRY_MAX_SECONDS = max(1, int(os.environ.get("RELAY_PROVIDER_EVENT_RETRY_MAX_SECONDS", "900")))
 # Campaign SES-throttling retries include the first attempt. A batch that hits
