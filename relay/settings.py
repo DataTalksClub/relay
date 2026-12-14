@@ -304,6 +304,18 @@ if DATABASES["default"]["ENGINE"].endswith("postgresql"):
         "keepalives_interval": 10,
         "keepalives_count": 3,
     } | DATABASES["default"]["OPTIONS"]
+    _pgbouncer_host = os.environ.get("RELAY_PGBOUNCER_HOST")
+    if _pgbouncer_host:
+        # DATABASE_URL stays direct for the deployment preflight and startup gate.
+        # The two pool aliases keep web statement/lock limits off worker sessions.
+        DATABASES["default"].update(
+            HOST=_pgbouncer_host,
+            PORT="6432",
+            NAME=os.environ.get("RELAY_PGBOUNCER_DATABASE", "relay_workers"),
+            CONN_MAX_AGE=60,
+            DISABLE_SERVER_SIDE_CURSORS=True,
+        )
+        DATABASES["default"]["OPTIONS"].update(prepare_threshold=None, sslmode="disable")
     # Opt in only on campaign workers. All sender threads in one process share
     # this bound (including the main worker and task heartbeat connections).
     _pool_max = int(os.environ.get("RELAY_DB_POOL_MAX_SIZE", "0"))
@@ -321,12 +333,12 @@ if DATABASES["default"]["ENGINE"].endswith("postgresql"):
     # than this on a row lock. It fails loudly instead of pinning a thread
     # until every worker is busy and the proxy serves 503 (2026-11-09).
     _web_lock_timeout_ms = int(os.environ.get("RELAY_WEB_DB_LOCK_TIMEOUT_MS", "0") or 0)
-    if _web_lock_timeout_ms > 0:
+    if _web_lock_timeout_ms > 0 and not _pgbouncer_host:
         DATABASES["default"]["OPTIONS"]["options"] = (
             DATABASES["default"]["OPTIONS"].get("options", "") + f" -c lock_timeout={_web_lock_timeout_ms}"
         ).strip()
     _web_statement_timeout_ms = int(os.environ.get("RELAY_WEB_DB_STATEMENT_TIMEOUT_MS", "0") or 0)
-    if _web_statement_timeout_ms > 0:
+    if _web_statement_timeout_ms > 0 and not _pgbouncer_host:
         DATABASES["default"]["OPTIONS"]["options"] = (
             DATABASES["default"]["OPTIONS"].get("options", "") + f" -c statement_timeout={_web_statement_timeout_ms}"
         ).strip()

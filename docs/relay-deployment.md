@@ -435,24 +435,45 @@ stop before their next SES call, within one in-flight call):
 
 The eight campaign workers each have 1 CPU / 1 GiB, ~28 sender threads (derived
 from the 220/s knob) and a
-process-wide psycopg pool capped at **six PostgreSQL sockets**, including the
+process-wide psycopg pool capped at **six PgBouncer client sockets**, including the
 main worker and task heartbeat. Sender threads return their checkout before
-SES network calls and limiter sleeps. This caps all eight workers at 48
-connections even while ~256 SES requests are in flight. The provider-events
+SES network calls and limiter sleeps. This caps all eight workers at 48 client
+sockets even while ~256 SES requests are in flight. The provider-events
 lane is capped at 3 consumers (down from 6): with pg-relay at 100 slots, six
 replicas left no headroom mid-send. The single speed knob is
 `RELAY_CAMPAIGN_SEND_RATE_PER_SECOND` (default 220/s, below the SES 250/s
 limit): it drives both the limiter budget and the per-worker concurrency, and
 the retired `RELAY_SES_MAX_SEND_RATE` / stale `CONCURRENCY=32` exports can no
 longer cap it from below. These are CPU limits,
-not reserved cores. Idle pool sockets shrink after 30 seconds. Other roles retain their existing
-connection configuration. Deployments without `RELAY_DB_POOL_MAX_SIZE` retain
+not reserved cores. Idle pool sockets shrink after 30 seconds. Deployments
+without `RELAY_DB_POOL_MAX_SIZE` retain
 the twelve-thread safety cap. Never increase threads on an unpooled deployment.
 
 `RELAY_DB_POOL_MAX_SIZE` is validated between 3 and 6; pooling sets
 `CONN_MAX_AGE=0` as required by Django. Never return a checkout inside an atomic
 transaction. The campaign send gate, recipient claims, suppression checks,
 unknown-outcome handling and fail-closed shared SES limiter remain in force.
+
+The Coolify templates run PgBouncer in transaction mode on the private
+Docker network. Production has five web and 19 worker PostgreSQL sessions;
+dev has two web and five worker sessions on the same PostgreSQL instance.
+The cap across the two poolers is 31. The connection monitor reserves one
+ordinary direct session when connected. Preflight, startup migrations,
+exporters, and maintenance also connect directly and need headroom.
+
+`DATABASE_URL` remains the direct PostgreSQL DSN. The compose service
+environment routes regular Django traffic to PgBouncer. The web alias keeps
+the 2s lock and 15s statement timeouts on its own backend sessions. Production
+promotion also sets the web pool on the public rolling application, which
+shares the Coolify Docker network with the service stack. Django
+disables automatic preparation and named cursors on the pooled path.
+Administrative migration commands take session advisory locks on the direct
+connection. Keep session-specific SQL out of pooled runtime code.
+
+The production monitor samples the shared instance every 15 seconds and
+emails Alexey and the dev mailbox when client utilization exceeds 80%.
+Run `python manage.py monitor_postgres_connections --once` inside the monitor
+container to print its live count without sending an alert.
 
 For a live capacity proof, run `scripts/campaign_dev_load.py` through Django's
 shell with a fresh `RELAY_LOAD_RUN` label and `RELAY_LOAD_COUNT` (100–20000).

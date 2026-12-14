@@ -220,6 +220,18 @@ jobs:
           assert live_web.get("image", "").startswith(prefix), "live web image is not a relay GHCR image; refusing to overwrite"
           live_web.pop("image", None)
           wanted_web.pop("image", None)
+          # Allow the database routing change in either direction during promotion/rollback.
+          # Compare every existing web key after removing these exact, known overrides.
+          for web in (live_web, wanted_web):
+              env = dict(web.get("environment", {}))
+              if env.get("RELAY_PGBOUNCER_HOST") == "relay-pgbouncer-prod" and env.get(
+                  "RELAY_PGBOUNCER_DATABASE"
+              ) == "relay_web":
+                  env.pop("RELAY_PGBOUNCER_HOST")
+                  env.pop("RELAY_PGBOUNCER_DATABASE")
+                  web["environment"] = env
+              if web.get("depends_on") == {"relay-pgbouncer-prod": {"condition": "service_healthy"}}:
+                  web.pop("depends_on")
           assert live_web == wanted_web, (
               "live web service differs from the template (domains/labels managed outside git?). "
               "Refusing to overwrite; reconcile Coolify UI state with deploy/coolify/docker-compose.staging.yml first."
@@ -228,6 +240,24 @@ jobs:
           assert not unknown, f"live compose has services not in the template {unknown}; refusing to overwrite"
           added = sorted(set(wanted_services) - set(live_services))
           print(f"compose guard OK; services to add on Coolify: {added or ['(none)']}")
+
+          # The production HTTP route serves a separate rolling app. Its
+          # shared Coolify network resolves the pooler's scoped container name.
+          if "relay-pgbouncer-prod" in wanted_services:
+              public_app = "/api/v1/applications/oascx5kjeimc0ivpttag9z3q"
+              _st, app = call("GET", public_app)
+              assert app.get("docker_registry_image_name") == image_ref, "unexpected public Relay app image"
+              call("PATCH", f"{public_app}/envs/bulk", {"data": [
+                  {
+                      "key": key, "value": value, "is_preview": False,
+                      "is_runtime": True, "is_buildtime": False,
+                  }
+                  for key, value in {
+                      "RELAY_PGBOUNCER_HOST": f"relay-pgbouncer-prod-{uuid}",
+                      "RELAY_PGBOUNCER_DATABASE": "relay_web",
+                  }.items()
+              ]})
+              print("Configured the production public web app to use the web pool")
 
           call(
               "PATCH",

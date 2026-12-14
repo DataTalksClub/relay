@@ -119,12 +119,12 @@ def send_monitor_alert(payload, *, test=False):
                       text_body=body, html_body="", kind=TRANSACTIONAL)
 
 
-def send_ops_smtp(source, destination, kind, body):
+def send_ops_smtp(source, destination, kind, body, *, subject_prefix="[Relay transactional monitor]"):
     ensure_transport_allowed("ops alert SMTP")
     message = EmailMessage()
     message["From"] = source
     message["To"] = destination
-    message["Subject"] = "[Relay transactional monitor] " + kind
+    message["Subject"] = f"{subject_prefix} {kind}"
     message["Message-ID"] = make_msgid(domain="relay.datatalks.club")
     message.set_content(body)
     message.add_alternative(plain_text_to_html(body), subtype="html")

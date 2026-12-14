@@ -1,3 +1,14 @@
+FROM debian:bookworm-slim AS pgbouncer-build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates curl libevent-dev libssl-dev pkg-config
+WORKDIR /build
+RUN curl --fail --silent --show-error --location \
+    https://www.pgbouncer.org/downloads/files/1.26.1/pgbouncer-1.26.1.tar.gz -o pgbouncer.tar.gz \
+    && echo '00886a2994b4844cd37110970df777772cfc42a74c400522c82fba509a3f42d9  pgbouncer.tar.gz' | sha256sum --check \
+    && tar -xzf pgbouncer.tar.gz --strip-components=1 \
+    && ./configure --without-cares \
+    && make -j2 pgbouncer
+
 FROM python:3.13.5-slim-bookworm
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /uvx /bin/
@@ -7,8 +18,10 @@ ENV PYTHONUNBUFFERED=1
 ENV PATH="/app/.venv/bin:$PATH"
 ENV UV_FROZEN=1
 
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends msmtp ca-certificates \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends msmtp ca-certificates libevent-2.1-7 \
     && rm -rf /var/lib/apt/lists/*
+
+COPY --from=pgbouncer-build /build/pgbouncer /usr/local/bin/pgbouncer
 
 WORKDIR /app
 

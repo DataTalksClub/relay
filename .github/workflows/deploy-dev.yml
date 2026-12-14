@@ -241,6 +241,18 @@ jobs:
           assert live_web.get("image", "").startswith(prefix), "live web image is not a relay GHCR image; refusing to overwrite"
           live_web.pop("image", None)
           wanted_web.pop("image", None)
+          # Allow the database routing change in either direction during promotion/rollback.
+          # Compare every existing web key after removing these exact, known overrides.
+          for web in (live_web, wanted_web):
+              env = dict(web.get("environment", {}))
+              if env.get("RELAY_PGBOUNCER_HOST") == "relay-pgbouncer-dev" and env.get(
+                  "RELAY_PGBOUNCER_DATABASE"
+              ) == "relay_web":
+                  env.pop("RELAY_PGBOUNCER_HOST")
+                  env.pop("RELAY_PGBOUNCER_DATABASE")
+                  web["environment"] = env
+              if web.get("depends_on") == {"relay-pgbouncer-dev": {"condition": "service_healthy"}}:
+                  web.pop("depends_on")
           assert live_web == wanted_web, (
               "live web service differs from the template (domains/labels managed outside git?). "
               "Refusing to overwrite; reconcile Coolify UI state with deploy/coolify/docker-compose.dev.yml first."

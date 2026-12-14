@@ -65,3 +65,19 @@ def test_campaign_pool_has_a_hard_bound_and_disables_persistent_checkouts():
     invalid = _run_settings({"RELAY_DB_POOL_MAX_SIZE": "32"}, "import relay.settings")
     assert invalid.returncode != 0
     assert "must be between 3 and 6" in invalid.stderr
+
+
+def test_pooled_web_uses_dedicated_alias_without_session_options():
+    result = _run_settings(
+        {
+            "RELAY_PGBOUNCER_HOST": "relay-pgbouncer-prod",
+            "RELAY_PGBOUNCER_DATABASE": "relay_web",
+            "RELAY_WEB_DB_LOCK_TIMEOUT_MS": "2000",
+            "RELAY_WEB_DB_STATEMENT_TIMEOUT_MS": "15000",
+        },
+        "from relay.settings import DATABASES; db = DATABASES['default']; "
+        "assert (db['HOST'], db['PORT'], db['NAME']) == ('relay-pgbouncer-prod', '6432', 'relay_web'); "
+        "assert db['CONN_MAX_AGE'] == 60 and db['DISABLE_SERVER_SIDE_CURSORS']; "
+        "assert db['OPTIONS']['prepare_threshold'] is None and 'options' not in db['OPTIONS']",
+    )
+    assert result.returncode == 0, result.stderr

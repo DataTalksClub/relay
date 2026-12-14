@@ -25,11 +25,36 @@
 # here only after a dedicated DEV queue + config set exist.
 # DEV database is relay_dev on the shared pg-relay host — never relay (prod).
 services:
+  relay-pgbouncer-dev:
+    image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
+    pull_policy: always
+    restart: unless-stopped
+    cpus: "0.4"
+    mem_limit: 128m
+    entrypoint: ["python", "/app/scripts/relay_pgbouncer.py"]
+    command: ["start"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      RELAY_PGBOUNCER_WEB_SERVERS: "2"
+      RELAY_PGBOUNCER_WORKER_SERVERS: "5"
+      RELAY_PGBOUNCER_MAX_CLIENTS: "64"
+    healthcheck:
+      test: ["CMD", "python", "/app/scripts/relay_pgbouncer.py", "check"]
+      interval: 10s
+      timeout: 8s
+      retries: 5
+      start_period: 15s
+
   web:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    depends_on:
+      relay-pgbouncer-dev:
+        condition: service_healthy
     environment:
+      RELAY_PGBOUNCER_HOST: relay-pgbouncer-dev
+      RELAY_PGBOUNCER_DATABASE: relay_web
       DEBUG: "0"
       EMAIL_BACKEND: django.core.mail.backends.console.EmailBackend
       ALLOWED_HOSTS: dev.relay.datatalks.club,origin.dev.relay.datatalks.club,localhost,127.0.0.1,169.58.124.141
@@ -59,6 +84,11 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    depends_on:
+      relay-pgbouncer-dev:
+        condition: service_healthy
+    environment:
+      RELAY_PGBOUNCER_HOST: relay-pgbouncer-dev
     cpus: "0.15"
     mem_limit: 512m
     # Transactional sends on their own lane plus the legacy default drain.
@@ -77,9 +107,13 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    depends_on:
+      relay-pgbouncer-dev:
+        condition: service_healthy
     cpus: "2.0"
     mem_limit: 1g
     environment:
+      RELAY_PGBOUNCER_HOST: relay-pgbouncer-dev
       RELAY_DB_POOL_MAX_SIZE: "6"
     # No RELAY_CAMPAIGN_SEND_CONCURRENCY: the single speed knob drives.
     # One DEV consumer; use three for the deployment-scale load proof.
@@ -102,6 +136,11 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    depends_on:
+      relay-pgbouncer-dev:
+        condition: service_healthy
+    environment:
+      RELAY_PGBOUNCER_HOST: relay-pgbouncer-dev
     cpus: "0.15"
     mem_limit: 512m
     command: ["python", "manage.py", "db_worker", "--queue-name", "provider-events", "--interval", "1"]
@@ -118,6 +157,11 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    depends_on:
+      relay-pgbouncer-dev:
+        condition: service_healthy
+    environment:
+      RELAY_PGBOUNCER_HOST: relay-pgbouncer-dev
     cpus: "0.15"
     mem_limit: 512m
     command: ["python", "manage.py", "db_worker", "--queue-name", "provider-events", "--interval", "1"]
@@ -133,6 +177,11 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    depends_on:
+      relay-pgbouncer-dev:
+        condition: service_healthy
+    environment:
+      RELAY_PGBOUNCER_HOST: relay-pgbouncer-dev
     cpus: "0.15"
     mem_limit: 512m
     # Recipient opens/clicks and deferred unsubscribes accepted by the web
@@ -150,6 +199,11 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    depends_on:
+      relay-pgbouncer-dev:
+        condition: service_healthy
+    environment:
+      RELAY_PGBOUNCER_HOST: relay-pgbouncer-dev
     cpus: "0.15"
     mem_limit: 512m
     command: ["python", "manage.py", "run_relay_scheduler", "--interval", "15"]
@@ -164,6 +218,11 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    depends_on:
+      relay-pgbouncer-dev:
+        condition: service_healthy
+    environment:
+      RELAY_PGBOUNCER_HOST: relay-pgbouncer-dev
     cpus: "0.15"
     mem_limit: 512m
     command: ["python", "manage.py", "process_cmp_callbacks", "--batch-size", "25", "--idle-sleep", "5"]
@@ -178,6 +237,11 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    depends_on:
+      relay-pgbouncer-dev:
+        condition: service_healthy
+    environment:
+      RELAY_PGBOUNCER_HOST: relay-pgbouncer-dev
     cpus: "0.15"
     mem_limit: 512m
     command: ["python", "manage.py", "process_client_callbacks", "--batch-size", "25", "--idle-sleep", "5"]
@@ -192,6 +256,11 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    depends_on:
+      relay-pgbouncer-dev:
+        condition: service_healthy
+    environment:
+      RELAY_PGBOUNCER_HOST: relay-pgbouncer-dev
     cpus: "0.15"
     mem_limit: 512m
     command: ["python", "manage.py", "process_recipient_list_imports", "--batch-size", "10", "--idle-sleep", "5"]
@@ -206,6 +275,11 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    depends_on:
+      relay-pgbouncer-dev:
+        condition: service_healthy
+    environment:
+      RELAY_PGBOUNCER_HOST: relay-pgbouncer-dev
     cpus: "0.15"
     mem_limit: 512m
     command: ["python", "manage.py", "process_inbound_deliveries"]
