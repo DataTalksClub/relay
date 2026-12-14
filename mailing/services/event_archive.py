@@ -269,15 +269,20 @@ def manifest_files_for_range(manifest, since, until):
     return sorted(selected, key=lambda item: (item["day"], item["key"]))
 
 
-def upload_parquet_groups(client, manifest, groups, run_id, extras=None):
+def upload_parquet_groups(client, manifest, groups, run_id, extras=None, part_start=0):
     """Upload encoded row groups, verify each by sha256 round-trip.
 
     ``groups`` maps (source, day) -> list of encoded row dicts; ``extras``
-    optionally maps the same keys to extra manifest fields. Returns
-    (uploaded_entries, bytes_uploaded). Appends to ``manifest`` (caller
-    saves it) but deletes nothing. Any verification failure raises.
+    optionally maps the same keys to extra manifest fields. ``part_start``
+    is the first part number for this call: callers that upload in several
+    flushes/chunks under one ``run_id`` must thread the returned next part
+    through, otherwise repeated calls reuse the same keys and later flushes
+    silently overwrite earlier S3 objects (manifest then overcounts S3).
+    Returns (uploaded_entries, bytes_uploaded, next_part). Appends to
+    ``manifest`` (caller saves it) but deletes nothing. Any verification
+    failure raises.
     """
-    uploaded, part, total_bytes = [], 0, 0
+    uploaded, part, total_bytes = [], part_start, 0
     for (source, day), rows in sorted(groups.items()):
         payload = events_to_parquet_bytes(rows)
         digest = hashlib.sha256(payload).hexdigest()
@@ -297,7 +302,7 @@ def upload_parquet_groups(client, manifest, groups, run_id, extras=None):
         uploaded.append(entry)
         total_bytes += len(payload)
     manifest["files"].extend(uploaded)
-    return uploaded, total_bytes
+    return uploaded, total_bytes, part
 
 
 # ---------------------------------------------------------------------------
@@ -662,6 +667,11 @@ def backfill_mailchimp_opens(*, opens_path, dry_run=False, client=None, run_id=N
             contact_map.update(Contact.objects.filter(
                 normalized_email__in=chunk).values_list("normalized_email", "id"))
 
+    # Part numbers must stay unique across flushes of one run: reusing a
+    # key overwrites the earlier S3 object while the manifest keeps both
+    # entries (silent archive loss + manifest overcount).
+    part_state = [0]
+
     def flush(buffer):
         groups, monthly, extremes = {}, {}, {}
         for encoded, info, contact_id, attributed in buffer:
@@ -678,7 +688,8 @@ def backfill_mailchimp_opens(*, opens_path, dry_run=False, client=None, run_id=N
             slot2["first_open_at"] = min(slot2.get("first_open_at") or occurred, occurred)
             slot2["last_open_at"] = max(slot2.get("last_open_at") or occurred, occurred)
         if not dry_run:
-            uploaded, batch_bytes = upload_parquet_groups(client, manifest, groups, run_id)
+            uploaded, batch_bytes, part_state[0] = upload_parquet_groups(
+                client, manifest, groups, run_id, part_start=part_state[0])
             counts["uploaded"] += sum(entry["rows"] for entry in uploaded)
             counts["bytes"] += batch_bytes
             counts["files"] += len(uploaded)
@@ -996,6 +1007,7 @@ def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None,
         client = archive_s3_client()
     manifest = None
     fetched = 0
+    part = 0  # unique across chunks of one run (see upload_parquet_groups)
     last_seen = None  # (created_at, id) cursor
     while fetched < max_rows:
         chunk = base
@@ -1034,8 +1046,9 @@ def run_event_archive(*, dry_run=False, max_rows=None, client=None, run_id=None,
                     }
                 if manifest is None:
                     manifest = load_manifest(client)
-                uploaded, batch_bytes = upload_parquet_groups(client, manifest, encoded_groups,
-                                                              run_id, extras=extras)
+                uploaded, batch_bytes, part = upload_parquet_groups(
+                    client, manifest, encoded_groups, run_id, extras=extras,
+                    part_start=part)
                 report["bytes_uploaded"] += batch_bytes
                 report["files"].extend(uploaded)
                 verified_ids = [event.pk for events in groups.values() for event in events]

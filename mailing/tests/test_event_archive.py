@@ -344,6 +344,24 @@ def test_backfill_opens_dry_run_reports_without_writing(scope, mapped_campaign, 
     assert not ContactMonthlyEngagement.objects.exists()
 
 
+def test_upload_parquet_groups_keys_unique_across_calls(scope, fake_s3):
+    # Repeated uploads under one run_id (backfill flushes, archive chunks)
+    # must not reuse keys: same key + PutObject overwrites the earlier S3
+    # object while the manifest keeps both entries (silent archive loss).
+    event = make_event(scope, EmailEventType.OPEN, days_ago=40)
+    day = event.created_at.date()
+    encoded = encode_event(event, "relay")
+    manifest = {"version": 1, "files": []}
+    up1, _, nxt = event_archive.upload_parquet_groups(
+        fake_s3, manifest, {("relay", day): [encoded]}, "run1")
+    up2, _, nxt2 = event_archive.upload_parquet_groups(
+        fake_s3, manifest, {("relay", day): [encoded]}, "run1", part_start=nxt)
+    assert up1[0]["key"] != up2[0]["key"]
+    assert (nxt, nxt2) == (1, 2)
+    assert len(manifest["files"]) == 2
+    assert len(fake_s3.objects) == 2  # second call did not overwrite the first
+
+
 def test_rehydrate_restores_event_id_zero_rows(scope, mapped_campaign, opens_file, fake_s3):
     backfill_mailchimp_opens(opens_path=opens_file, run_id="backfill1")
     report = rehydrate_event_range(since=date(2024, 3, 1), until=date(2024, 3, 31))
