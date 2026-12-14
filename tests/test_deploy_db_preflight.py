@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 import yaml
 
+from scripts.recover_dev_coolify_network import repair_compose
 from scripts.relay_db_preflight_host import run_preflight
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +51,23 @@ def test_candidate_preflight_failure_prevents_compose_update_and_deploy(workflow
     )
     assert result.returncode == 42
     assert "test-private" not in result.stdout + result.stderr
+
+
+def test_dev_network_recovery_preserves_the_preflighted_image_and_configuration():
+    image = "ghcr.io/datatalksclub/relay:20261214-000000-abcdef0"
+    services = {
+        "web": {"image": image, "labels": {"traefik.enable": "false"}},
+        "relay-pgbouncer-dev": {"image": image, "environment": {"DATABASE_URL": "${DATABASE_URL}"}},
+    }
+    original = yaml.safe_dump({"services": services})
+    repaired = yaml.safe_load(repair_compose(original, image))
+    for service in repaired["services"].values():
+        assert service.pop("networks") == ["default", "coolify"]
+    assert repaired["services"] == services
+    assert repaired["networks"] == {"default": {}, "coolify": {"external": True}}
+
+    with pytest.raises(ValueError, match="Unexpected image"):
+        repair_compose(original, "ghcr.io/datatalksclub/relay:20261214-000000-0123456")
 
 
 def test_host_runs_candidate_with_only_db_config_and_no_startup_migration(tmp_path):

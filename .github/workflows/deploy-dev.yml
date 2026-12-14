@@ -155,7 +155,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 5
+          fetch-depth: 20
 
       - uses: astral-sh/setup-uv@v7
 
@@ -167,6 +167,9 @@ jobs:
           PREFLIGHT_ENVIRONMENT: development
           IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
           GH_TOKEN: ${{ github.token }}
+          COOLIFY_URL: ${{ secrets.COOLIFY_URL }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          COOLIFY_SERVICE_UUID: ${{ secrets.COOLIFY_RELAY_DEV_SERVICE_UUID }}
         run: |
           set -euo pipefail
           if bash scripts/run_db_preflight.sh; then
@@ -174,7 +177,7 @@ jobs:
           fi
           # A failed Compose replacement can leave the dev web container
           # detached from the database network. Its preflight host command
-          # cannot run again until a networking-only fix restores that link.
+          # cannot run again until the previous release has its network back.
           bash scripts/run_runtime_verify.sh snapshot
           previous_image="$(jq -er '
               .containers[] | select(.name == "web" and .status == "created") | .image
@@ -182,11 +185,6 @@ jobs:
           [[ "$previous_image" =~ ^ghcr\.io/datatalksclub/relay:[0-9]{8}-[0-9]{6}-([0-9a-f]{7})$ ]]
           previous="$(git rev-parse "${BASH_REMATCH[1]}^{commit}")"
           git merge-base --is-ancestor "$previous" HEAD
-          git diff --name-only "$previous" HEAD | awk '
-              !/^deploy\/coolify\/docker-compose\.(dev|staging)\.yml$/ &&
-              !/^\.github\/workflows\/deploy-(dev|prod)\.yml$/ &&
-              $0 != "tests/test_deploy_db_preflight.py" { exit 1 }
-          '
           previous_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-dev.yml/runs?head_sha=$previous&branch=main" \
             --jq '.workflow_runs[0].id')"
           test -n "$previous_run"
@@ -195,8 +193,21 @@ jobs:
               | index("Candidate database ownership and migration preflight (before rolling switch)") != null
                 and index("Apply Coolify DEV compose template and deploy") != null
           ' >/dev/null
-          echo "Reconnecting DEV with an infrastructure-only change after preflight passed in run $previous_run."
-          echo "RELAY_DEV_RECHECK_PREFLIGHT=1" >> "$GITHUB_ENV"
+          echo "Restoring the network of the existing DEV release from run $previous_run."
+          uv run --no-project --with pyyaml python scripts/recover_dev_coolify_network.py "$previous_image"
+          for attempt in {1..30}; do
+            sleep 10
+            bash scripts/run_runtime_verify.sh snapshot
+            if jq -e --arg image "$previous_image" '
+                any(.containers[]; .name == "web" and .image == $image and
+                    .status == "running" and .health == "healthy")
+              ' .tmp/relay-container-baseline.json >/dev/null; then
+              bash scripts/run_db_preflight.sh
+              exit 0
+            fi
+          done
+          echo "The existing DEV web release did not recover after the network repair." >&2
+          exit 1
 
       - name: Apply Coolify DEV compose template and deploy
         env:
@@ -323,17 +334,6 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
           PUBLIC_READY_URL: https://dev.relay.datatalks.club/health/ready
         run: bash scripts/run_runtime_verify.sh
-
-      - name: Recheck database preflight after restoring the DEV network
-        if: env.RELAY_DEV_RECHECK_PREFLIGHT == '1'
-        env:
-          PREFLIGHT_SSH_KEY: ${{ secrets.RELAY_PREFLIGHT_SSH_KEY }}
-          PREFLIGHT_KNOWN_HOSTS: ${{ secrets.RELAY_PREFLIGHT_KNOWN_HOSTS }}
-          PREFLIGHT_TARGET: ${{ secrets.RELAY_PREFLIGHT_TARGET }}
-          PREFLIGHT_ENVIRONMENT: development
-          IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/run_db_preflight.sh
 
       - name: Log in to read the deployed image
         uses: docker/login-action@v3
