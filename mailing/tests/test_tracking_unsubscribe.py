@@ -3,6 +3,7 @@ from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from django.core.cache import cache
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -23,6 +24,7 @@ from mailing.models import (
     Subscription,
     SubscriptionStatus,
 )
+from mailing.services import campaign_totals
 from mailing.services.campaign_rendering import campaign_unsubscribe_headers
 from mailing.services.public_urls import (
     campaign_recipient_public_urls,
@@ -33,7 +35,7 @@ from mailing.services.public_urls import (
 from mailing.services.tokens import ensure_campaign_recipient_tokens, get_recipient_by_tracking_token, token_hash
 from mailing.services.tracking import LEGACY_UNSIGNED_CLICK_CUTOFF, TRANSPARENT_GIF
 from mailing.tests.callback_helpers import create_callback_endpoint
-from mailing.tests.task_helpers import drain_queue
+from mailing.tests.task_helpers import drain_queue, drain_trailing_totals
 
 pytestmark = pytest.mark.django_db
 
@@ -71,7 +73,10 @@ def contact(audience, app_client):
 
 @pytest.fixture
 def campaign(audience, app_client):
-    return Campaign.objects.create(audience=audience, client=app_client, subject="Weekly update")
+    campaign = Campaign.objects.create(audience=audience, client=app_client, subject="Weekly update")
+    # Test transactions reuse IDs while the process-local cooldown survives rollback.
+    cache.delete(campaign_totals.cooldown_key_for_tests(campaign.pk))
+    return campaign
 
 
 @pytest.fixture
@@ -177,6 +182,7 @@ def test_open_pixel_records_repeated_open_events_and_unique_state_once(client, r
     second = client.get(url)
     assert recipient.open_count == 0  # the web only enqueues
     assert drain_queue("tracking") == 2
+    drain_trailing_totals("tracking")
 
     recipient.refresh_from_db()
     recipient.campaign.refresh_from_db()
@@ -213,6 +219,7 @@ def test_click_redirect_records_repeated_clicks_and_redirects(client, recipient)
     first = client.get(url, params)
     second = client.get(url, params)
     assert drain_queue("tracking") == 2
+    drain_trailing_totals("tracking")
 
     recipient.refresh_from_db()
     recipient.campaign.refresh_from_db()

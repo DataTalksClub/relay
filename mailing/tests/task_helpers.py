@@ -15,3 +15,14 @@ def drain_queue(queue_name):
         result.task.call(*result.args_kwargs["args"], **result.args_kwargs["kwargs"])
         DBTaskResult.objects.filter(pk=result.pk).update(status="SUCCESSFUL", finished_at=timezone.now())
         ran += 1
+
+
+def drain_trailing_totals(queue_name):
+    """Advance only the coalesced refresh, then run the actual queued task."""
+    trailing = DBTaskResult.objects.filter(
+        queue_name=queue_name,
+        status="READY",
+        task_path__in=("mailing.tasks.refresh_campaign_engagement", "mailing.tasks.refresh_campaign_provider"),
+    )
+    assert trailing.update(run_after=timezone.now()) == 1
+    assert drain_queue(queue_name) == 1

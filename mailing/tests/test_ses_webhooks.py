@@ -49,6 +49,7 @@ from mailing.services.ses_webhooks import (
 )
 from mailing.sqs import records_from_messages
 from mailing.tests.callback_helpers import create_callback_endpoint, install_fake_opener
+from mailing.tests.task_helpers import drain_trailing_totals
 from mailing.workers import ses_webhooks_handler
 
 pytestmark = pytest.mark.django_db
@@ -76,7 +77,10 @@ def contact():
 
 @pytest.fixture
 def campaign(audience, app_client):
-    return Campaign.objects.create(audience=audience, client=app_client, subject="Weekly update")
+    campaign = Campaign.objects.create(audience=audience, client=app_client, subject="Weekly update")
+    # Test transactions reuse IDs while the process-local cooldown survives rollback.
+    cache.delete(campaign_totals.cooldown_key_for_tests(campaign.pk))
+    return campaign
 
 
 @pytest.fixture
@@ -516,6 +520,7 @@ def test_worker_open_and_click_update_summary_fields_without_duplicate_unique_co
 
     ses_webhooks_handler(records_from_payloads(payloads), None)
 
+    drain_trailing_totals("provider-events")
     recipient.refresh_from_db()
     recipient.campaign.refresh_from_db()
     assert recipient.open_count == 1
