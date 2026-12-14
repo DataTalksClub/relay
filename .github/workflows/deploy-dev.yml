@@ -155,7 +155,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 2
+          fetch-depth: 5
 
       - uses: astral-sh/setup-uv@v7
 
@@ -169,15 +169,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          log="$(mktemp)"
-          if bash scripts/run_db_preflight.sh 2>&1 | tee "$log"; then
+          if bash scripts/run_db_preflight.sh; then
             exit 0
           fi
           # A failed Compose replacement can leave the dev web container
           # detached from the database network. Its preflight host command
           # cannot run again until a networking-only fix restores that link.
-          grep -Fq 'Serving web container is missing the expected database network' "$log"
-          previous="$(git rev-parse HEAD^)"
+          bash scripts/run_runtime_verify.sh snapshot
+          previous_image="$(jq -er '
+              .containers[] | select(.name == "web" and .status == "created") | .image
+          ' .tmp/relay-container-baseline.json)"
+          [[ "$previous_image" =~ ^ghcr\.io/datatalksclub/relay:[0-9]{8}-[0-9]{6}-([0-9a-f]{7})$ ]]
+          previous="$(git rev-parse "${BASH_REMATCH[1]}^{commit}")"
+          git merge-base --is-ancestor "$previous" HEAD
           git diff --name-only "$previous" HEAD | awk '
               !/^deploy\/coolify\/docker-compose\.(dev|staging)\.yml$/ &&
               !/^\.github\/workflows\/deploy-(dev|prod)\.yml$/ { exit 1 }
