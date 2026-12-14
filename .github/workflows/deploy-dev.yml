@@ -24,6 +24,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: read
   packages: write
 
@@ -153,6 +154,8 @@ jobs:
     environment: development
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
 
       - uses: astral-sh/setup-uv@v7
 
@@ -164,7 +167,31 @@ jobs:
           PREFLIGHT_ENVIRONMENT: development
           IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/run_db_preflight.sh
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          if bash scripts/run_db_preflight.sh 2>&1 | tee "$log"; then
+            exit 0
+          fi
+          # A failed Compose replacement can leave the dev web container
+          # detached from the database network. Its preflight host command
+          # cannot run again until a networking-only fix restores that link.
+          grep -Fq 'Serving web container is missing the expected database network' "$log"
+          previous="$(git rev-parse HEAD^)"
+          git diff --name-only "$previous" HEAD | awk '
+              !/^deploy\/coolify\/docker-compose\.(dev|staging)\.yml$/ &&
+              !/^\.github\/workflows\/deploy-(dev|prod)\.yml$/ { exit 1 }
+          '
+          previous_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-dev.yml/runs?head_sha=$previous&branch=main" \
+            --jq '.workflow_runs[0].id')"
+          test -n "$previous_run"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$previous_run/jobs" | jq -e '
+              [.jobs[] | select(.name == "deploy") | .steps[] | select(.conclusion == "success") | .name]
+              | index("Candidate database ownership and migration preflight (before rolling switch)") != null
+                and index("Apply Coolify DEV compose template and deploy") != null
+          ' >/dev/null
+          echo "Reconnecting DEV with an infrastructure-only change after preflight passed in run $previous_run."
+          echo "RELAY_DEV_RECHECK_PREFLIGHT=1" >> "$GITHUB_ENV"
 
       - name: Apply Coolify DEV compose template and deploy
         env:
@@ -219,7 +246,10 @@ jobs:
           rendered = template_text.replace("__IMAGE_TAG__", image_tag)
           assert "__IMAGE_TAG__" not in rendered
           wanted = yaml.safe_load(rendered)
-          assert set(wanted) == {"services"}, f"unexpected top-level keys: {sorted(wanted)}"
+          assert set(wanted) - {"services", "networks"} == set(), "unexpected compose keys"
+          assert wanted.get("networks", {}) in ({}, {"default": {}, "coolify": {"external": True}}), (
+              "unexpected compose network configuration"
+          )
           for name, svc in wanted["services"].items():
               assert svc.get("image", "").startswith(prefix), f"service {name} image not pinned to {prefix}*"
               assert re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{7}", svc["image"][len(prefix):] or ""), (
@@ -244,6 +274,8 @@ jobs:
           # Allow the database routing change in either direction during promotion/rollback.
           # Compare every existing web key after removing these exact, known overrides.
           for web in (live_web, wanted_web):
+              if web.get("networks") == ["default", "coolify"]:
+                  web.pop("networks")
               env = dict(web.get("environment", {}))
               if env.get("RELAY_PGBOUNCER_HOST") == "relay-pgbouncer-dev" and env.get(
                   "RELAY_PGBOUNCER_DATABASE"
@@ -286,6 +318,17 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
           PUBLIC_READY_URL: https://dev.relay.datatalks.club/health/ready
         run: bash scripts/run_runtime_verify.sh
+
+      - name: Recheck database preflight after restoring the DEV network
+        if: env.RELAY_DEV_RECHECK_PREFLIGHT == '1'
+        env:
+          PREFLIGHT_SSH_KEY: ${{ secrets.RELAY_PREFLIGHT_SSH_KEY }}
+          PREFLIGHT_KNOWN_HOSTS: ${{ secrets.RELAY_PREFLIGHT_KNOWN_HOSTS }}
+          PREFLIGHT_TARGET: ${{ secrets.RELAY_PREFLIGHT_TARGET }}
+          PREFLIGHT_ENVIRONMENT: development
+          IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/run_db_preflight.sh
 
       - name: Log in to read the deployed image
         uses: docker/login-action@v3

@@ -38,6 +38,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     cpus: "1.0"
     mem_limit: 128m
     entrypoint: ["python", "/app/scripts/relay_pgbouncer.py"]
@@ -58,6 +59,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     cpus: "0.1"
     mem_limit: 256m
     entrypoint: ["python", "/app/manage.py"]
@@ -72,6 +74,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -110,6 +113,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -141,6 +145,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -162,6 +167,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -183,6 +189,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -204,6 +211,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -225,6 +233,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -246,6 +255,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -267,6 +277,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -288,6 +299,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -309,6 +321,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -330,6 +343,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -357,6 +371,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -379,6 +394,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -401,6 +417,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -423,6 +440,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -445,6 +463,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -467,6 +486,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -489,6 +509,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -511,6 +532,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -541,6 +563,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -562,6 +585,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -583,6 +607,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -603,6 +628,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -625,6 +651,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -648,6 +675,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -672,6 +700,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -691,6 +720,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -711,6 +741,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -734,6 +765,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -753,6 +785,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -772,6 +805,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -791,6 +825,7 @@ services:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
     pull_policy: always
     restart: unless-stopped
+    networks: [default, coolify]
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
@@ -806,3 +841,8 @@ services:
       timeout: 5s
       retries: 1
       start_period: 120s
+
+networks:
+  default: {}
+  coolify:
+    external: true

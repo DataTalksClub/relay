@@ -198,7 +198,10 @@ jobs:
           rendered = template_text.replace("__IMAGE_TAG__", image_tag)
           assert "__IMAGE_TAG__" not in rendered
           wanted = yaml.safe_load(rendered)
-          assert set(wanted) == {"services"}, f"unexpected top-level keys: {sorted(wanted)}"
+          assert set(wanted) - {"services", "networks"} == set(), "unexpected compose keys"
+          assert wanted.get("networks", {}) in ({}, {"default": {}, "coolify": {"external": True}}), (
+              "unexpected compose network configuration"
+          )
           for name, svc in wanted["services"].items():
               assert svc.get("image", "").startswith(prefix), f"service {name} image not pinned to {prefix}*"
               assert re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{7}", svc["image"][len(prefix):] or ""), (
@@ -223,6 +226,8 @@ jobs:
           # Allow the database routing change in either direction during promotion/rollback.
           # Compare every existing web key after removing these exact, known overrides.
           for web in (live_web, wanted_web):
+              if web.get("networks") == ["default", "coolify"]:
+                  web.pop("networks")
               env = dict(web.get("environment", {}))
               if env.get("RELAY_PGBOUNCER_HOST") == "relay-pgbouncer-prod" and env.get(
                   "RELAY_PGBOUNCER_DATABASE"
