@@ -16,7 +16,7 @@ from mailing.models import (
     Subscription,
     SubscriptionStatus,
 )
-from mailing.services.api import upsert_contact_for_client
+from mailing.services.api import subscribe_for_client
 from mailing.services.cmp_callbacks import (
     enqueue_cmp_contact_event,
     process_due_cmp_callbacks,
@@ -212,7 +212,7 @@ def test_resubscribe_api_creates_cmp_callback(contact, app_client, audience):
         unsubscribe_reason="test",
     )
 
-    upsert_contact_for_client(
+    subscribe_for_client(
         {
             "email": contact.email,
             "audience": audience.slug,

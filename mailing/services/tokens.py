@@ -2,10 +2,13 @@ import hashlib
 import hmac
 import secrets
 from dataclasses import dataclass
+from datetime import timezone as dt_timezone
 
 from django.conf import settings
 from django.core import signing
 from django.db import transaction
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from mailing.models import CampaignRecipient
 
@@ -31,6 +34,9 @@ def issue_subscription_verification_token(*, contact_id, audience_id, client_id,
         "audience_id": audience_id,
         "client_id": client_id,
         "category": category,
+        # Precise issue time lets confirmation refuse stale tokens replayed
+        # after a newer unsubscribe or opt-out.
+        "issued_at": timezone.now().isoformat(),
     }
     return signing.TimestampSigner(salt=SUBSCRIPTION_VERIFICATION_SALT).sign_object(payload)
 
@@ -54,11 +60,29 @@ def read_subscription_verification_token(token):
     if not isinstance(payload, dict):
         return None
     expected_keys = {"contact_id", "audience_id", "client_id", "category"}
-    if set(payload) != expected_keys or not all(isinstance(payload[key], int) for key in expected_keys - {"category"}):
+    if not expected_keys <= set(payload) or not set(payload) <= expected_keys | {"issued_at"}:
+        return None
+    if not all(isinstance(payload[key], int) for key in expected_keys - {"category"}):
         return None
     if not isinstance(payload["category"], str):
         return None
+    issued_at = payload.get("issued_at")
+    if issued_at is not None and not isinstance(issued_at, str):
+        return None
     return payload
+
+
+def subscription_token_issued_at(payload):
+    """Return the token's precise issue time, or None for legacy tokens."""
+    raw = payload.get("issued_at")
+    if raw is None:
+        return None
+    parsed = parse_datetime(raw)
+    if parsed is None:
+        return None
+    if timezone.is_naive(parsed):
+        parsed = timezone.make_aware(parsed, dt_timezone.utc)
+    return parsed
 
 
 def token_hash(raw_token):

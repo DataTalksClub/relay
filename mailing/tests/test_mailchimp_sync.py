@@ -206,7 +206,7 @@ def _enqueue_one(app_client, audience):
     return MailchimpSync.objects.get()
 
 
-def test_dispatch_upserts_member_then_adds_tag(monkeypatch, app_client, audience):
+def test_dispatch_adds_tag_to_existing_member(monkeypatch, app_client, audience):
     sync = _enqueue_one(app_client, audience)
     calls = []
 
@@ -220,16 +220,12 @@ def test_dispatch_upserts_member_then_adds_tag(monkeypatch, app_client, audience
     assert result == {"processed": 1, "delivered": 1, "failed": 0}
     sync.refresh_from_db()
     assert sync.status == MailchimpSyncStatus.DELIVERED
-    assert len(calls) == 2
-    put_method, put_url, put_body, put_headers = calls[0]
-    assert put_method == "PUT"
-    assert put_url.endswith(f"/lists/listabc/members/{subscriber_hash('learner@example.com')}")
-    assert put_body == {"email_address": "learner@example.com", "status_if_new": "subscribed"}
-    assert put_headers["Authorization"].startswith("Basic ")
-    post_method, post_url, post_body, _ = calls[1]
-    assert post_method == "POST"
-    assert post_url.endswith("/tags")
-    assert post_body == {"tags": [{"name": "course-tag", "status": "active"}]}
+    assert len(calls) == 1
+    method, url, body, headers = calls[0]
+    assert method == "POST"
+    assert url.endswith(f"/lists/listabc/members/{subscriber_hash('learner@example.com')}/tags")
+    assert body == {"tags": [{"name": "course-tag", "status": "active"}]}
+    assert headers["Authorization"].startswith("Basic ")
 
 
 def test_dispatch_permanent_failure_on_4xx(monkeypatch, app_client, audience):

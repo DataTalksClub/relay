@@ -978,6 +978,15 @@ def test_campaign_submit_creates_reconciles_and_queues_in_one_request(
         lambda payload: enqueued.append(payload) or type("TaskResult", (), {"id": "task-1"})(),
     )
 
+    # A recipient list narrows the audience of existing subscribers.
+    for address in ("alice@example.com", "bob@example.com"):
+        Subscription.objects.create(
+            contact=Contact.objects.create(email=address),
+            audience=audience,
+            client=api_client_record,
+            status=SubscriptionStatus.SUBSCRIBED,
+        )
+
     payload = campaign_payload(audience, api_client_record) | {
         "allow_unverified": True,
         "include_tags": [],

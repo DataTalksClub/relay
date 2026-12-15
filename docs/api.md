@@ -94,9 +94,9 @@ POST /api/contacts
 }
 ```
 
-Creates or updates the global contact, creates or updates the audience/client subscription, and adds audience-scoped tags.
+Creates or updates the contact and adds audience-scoped tags. Omitting status leaves membership unchanged. An explicit status can create a missing subscription or record an unsubscribe. Generic updates cannot reactivate an opted-out or pending subscription or clear suppression flags. Use the dedicated consent and suppression endpoints for deliberate changes.
 
-`verified=true` marks the audience/client subscription as verified for the authenticated client scope. Marketing, campaign, and recipient-list eligibility treat a contact as verified when the global contact, audience subscription, or client subscription has a verification timestamp.
+`verified=true` with omitted status or `status=subscribed` marks an active audience/client subscription as verified for the authenticated client scope. Marketing, campaign, and recipient-list eligibility treat a contact as verified when the global contact, audience subscription, or client subscription has a verification timestamp.
 
 ### Contact Status
 
@@ -1324,8 +1324,8 @@ Messages without an idempotency key are never reported.
 
 ## Mailchimp Sync
 
-Datamailer can push contacts into a client's Mailchimp audience with a tag when
-they join a recipient-list tree node. This is a one-way sync (Datamailer →
+Relay can tag existing Mailchimp members when they join a recipient-list tree node.
+Sync never creates or subscribes a Mailchimp member. This is a one-way sync (Datamailer →
 Mailchimp); Datamailer never reads Mailchimp state back.
 
 Each client configures its own Mailchimp credentials, so different clients sync
@@ -1398,9 +1398,8 @@ mappings can be edited per audience from the client detail page.
 ### Delivery
 
 Syncs are queued in the `mailchimp_syncs` outbox after the triggering
-transaction commits, then dispatched with exponential backoff (Mailchimp
-`PUT /lists/{id}/members/{hash}` upsert followed by
-`POST .../members/{hash}/tags`). `4xx` responses other than `429` are treated as
+transaction commits, then dispatched with exponential backoff using only
+`POST /lists/{id}/members/{hash}/tags`. `4xx` responses other than `429` are treated as
 permanent failures; `429`, `5xx`, and transport errors retry.
 
 ```bash
@@ -1519,12 +1518,9 @@ That private key is omitted from recipient-list member responses. Set
 `allow_unverified: true` only for a campaign whose explicit recipient list was
 selected upstream; it bypasses the verification check while Relay still
 enforces unsubscribe, bounce, complaint, and invalid-address suppressions.
-Recipient-list members may set `subscribe_if_missing: true` when an upstream
-system provides an immutable eligibility snapshot. Relay creates a client
-subscription only when no row exists; it never changes an existing subscribed,
-pending, or unsubscribed row. Campaign snapshotting still enforces existing
-client/audience unsubscribes, global unsubscribes, bounces, complaints, and
-invalid-address suppressions.
+List membership never creates a subscription. Relay accepts the legacy boolean
+`subscribe_if_missing` but ignores it, even on queued uploads. A campaign can
+send only to existing subscribers who pass all suppression checks.
 An upstream application may also put a non-secret opaque identifier in
 `relay_campaign_context.client_recipient_key`; Relay returns that identifier
 on campaign recipient records so the application can resolve Relay's

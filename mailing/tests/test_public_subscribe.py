@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 import pytest
 from django.conf import settings
 from django.core.management import call_command
@@ -297,6 +299,15 @@ def test_single_optin_never_resubscribes_unsubscribed_or_suppressed(client, welc
     )
     Contact.objects.create(email="bounced@example.com", hard_bounced_at=timezone.now())
 
+    disabled = Contact.objects.create(email="disabled@example.com")
+    CategoryPreference.objects.create(
+        contact=disabled, audience=pocketshell["audience"], client=pocketshell["client"], tag="newsletter", enabled=False
+    )
+    stopped = Contact.objects.create(email="audience@example.com")
+    Subscription.objects.create(contact=stopped, audience=pocketshell["audience"], status=SubscriptionStatus.UNSUBSCRIBED)
+    for contact in (disabled, stopped):
+        assert post_single(client, {"email": contact.email}).json() == {"status": "not_resubscribed"}
+        assert not Subscription.objects.filter(contact=contact, client=pocketshell["client"]).exists()
     first = post_single(client, {"email": "gone@example.com"})
     second = post_single(client, {"email": "bounced@example.com"})
 
@@ -404,3 +415,80 @@ def test_provision_public_signup_creates_unslop_in_its_own_audience():
     assert "confirm_url" in template.markdown_body
     assert "Nothing else is sent unless you confirm" in template.markdown_body
     assert template.is_active is True
+
+
+@override_settings(RELAY_PUBLIC_LISTS=LISTS, RELAY_PUBLIC_SUBSCRIBE_ORIGINS=frozenset(ORIGINS))
+def test_public_confirm_replay_after_unsubscribe_is_refused(client, pocketshell, monkeypatch):
+    enqueued = []
+    monkeypatch.setattr("mailing.services.transactional.enqueue_transactional_email", enqueued.append)
+
+    requested = post_public(client, "subscribe", {"email": "ada@example.com"})
+    assert requested.status_code == 200
+    token = TransactionalMessage.objects.get().context["verification_token"]
+    confirmed = post_public(client, "confirm", {"token": token})
+    assert confirmed.status_code == 200
+
+    now = timezone.now()
+    subscription = Subscription.objects.get()
+    subscription.status = SubscriptionStatus.UNSUBSCRIBED
+    subscription.unsubscribed_at = now
+    subscription.save(update_fields=["status", "unsubscribed_at", "updated_at"])
+    preference = CategoryPreference.objects.get()
+    preference.enabled = False
+    preference.updated_reason = "unsubscribed"
+    preference.save(update_fields=["enabled", "updated_reason", "updated_at"])
+
+    replay = post_public(client, "confirm", {"token": token})
+
+    assert replay.status_code == 400
+    subscription.refresh_from_db()
+    assert subscription.status == SubscriptionStatus.UNSUBSCRIBED
+    preference.refresh_from_db()
+    assert preference.enabled is False
+
+
+@override_settings(RELAY_PUBLIC_LISTS=LISTS, RELAY_PUBLIC_SUBSCRIBE_ORIGINS=frozenset(ORIGINS))
+def test_public_subscribe_preserves_existing_client_optout_until_confirmation(client, pocketshell, monkeypatch):
+    enqueued = []
+    monkeypatch.setattr("mailing.services.transactional.enqueue_transactional_email", enqueued.append)
+    contact = Contact.objects.create(email="ada@example.com", verified_at=timezone.now())
+    subscription = Subscription.objects.create(
+        contact=contact,
+        audience=pocketshell["audience"],
+        client=pocketshell["client"],
+        status=SubscriptionStatus.UNSUBSCRIBED,
+        unsubscribed_at=timezone.now() - timedelta(days=1),
+    )
+    CategoryPreference.objects.create(
+        contact=contact,
+        audience=pocketshell["audience"],
+        client=pocketshell["client"],
+        tag="newsletter",
+        enabled=False,
+        updated_reason="unsubscribed",
+    )
+
+    requested = post_public(client, "subscribe", {"email": "ada@example.com"})
+    assert requested.status_code == 200
+    assert requested.json() == {"status": "verification_requested"}
+    subscription.refresh_from_db()
+    assert subscription.status == SubscriptionStatus.UNSUBSCRIBED
+    preference = CategoryPreference.objects.get()
+    assert preference.enabled is False
+
+    token = TransactionalMessage.objects.get().context["verification_token"]
+    confirmed = post_public(client, "confirm", {"token": token})
+    assert confirmed.status_code == 200
+    subscription.refresh_from_db()
+    assert subscription.status == SubscriptionStatus.SUBSCRIBED
+
+
+@override_settings(RELAY_PUBLIC_LISTS=LISTS, RELAY_PUBLIC_SUBSCRIBE_ORIGINS=frozenset(ORIGINS))
+def test_public_confirm_cannot_recreate_deleted_membership(client, pocketshell, monkeypatch):
+    monkeypatch.setattr("mailing.services.transactional.enqueue_transactional_email", lambda payload: None)
+    assert post_public(client, "subscribe", {"email": "removed@example.com"}).status_code == 200
+    token = TransactionalMessage.objects.get().context["verification_token"]
+    Subscription.objects.get().delete()
+    assert post_public(client, "confirm", {"token": token}).status_code == 400
+    assert not Subscription.objects.exists()
+    assert not CategoryPreference.objects.filter(enabled=True).exists()

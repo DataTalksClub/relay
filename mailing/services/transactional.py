@@ -15,6 +15,8 @@ from mailing.models import (
     EmailEventType,
     EmailTemplate,
     RecipientList,
+    Subscription,
+    SubscriptionStatus,
     TransactionalCampaign,
     TransactionalMessage,
     TransactionalMessageStatus,
@@ -55,7 +57,11 @@ from mailing.services.recipient_lists import (
     validate_path_key,
 )
 from mailing.services.senders import normalize_sender_id, resolve_sender_email
-from mailing.services.tokens import issue_subscription_verification_token, read_subscription_verification_token
+from mailing.services.tokens import (
+    issue_subscription_verification_token,
+    read_subscription_verification_token,
+    subscription_token_issued_at,
+)
 from mailing.services.transactional_catalog import validate_context_requirements
 from mailing.services.transactional_versions import (
     preview_transactional_template,
@@ -259,6 +265,44 @@ def request_category_verification_for_client(data, authenticated_client, *, conf
     }
 
 
+def _reject_stale_subscription_token(contact, audience, client, category, issued_at):
+    """Refuse confirmation when a newer suppression already exists.
+
+    Stale tokens replayed after a newer client/audience unsubscribe or a
+    disabled category preference are refused. Legacy tokens without an
+    issued_at fail closed when any conflicting suppression exists. Audience
+    and global opt-outs are never cleared here.
+    """
+    if contact.global_unsubscribed_at or contact.hard_bounced_at or contact.complained_at:
+        raise ApiValidationError({"token": "invalid"})
+    preference = CategoryPreference.objects.select_for_update().filter(
+        contact=contact, audience=audience, client=client, tag=category,
+    ).first()
+    if preference is not None and not preference.enabled:
+        if issued_at is None or preference.updated_at >= issued_at:
+            raise ApiValidationError({"token": "invalid"})
+    client_optout = Subscription.objects.select_for_update().filter(
+        contact=contact, audience=audience, client=client,
+        status=SubscriptionStatus.UNSUBSCRIBED,
+    ).first()
+    if client_optout is not None and (
+        issued_at is None
+        or client_optout.unsubscribed_at is None
+        or client_optout.unsubscribed_at >= issued_at
+    ):
+        raise ApiValidationError({"token": "invalid"})
+    audience_optout = Subscription.objects.select_for_update().filter(
+        contact=contact, audience=audience, client__isnull=True,
+        status=SubscriptionStatus.UNSUBSCRIBED,
+    ).first()
+    if audience_optout is not None and (
+        issued_at is None
+        or audience_optout.unsubscribed_at is None
+        or audience_optout.unsubscribed_at >= issued_at
+    ):
+        raise ApiValidationError({"token": "invalid"})
+
+
 def confirm_category_verification_for_client(data, authenticated_client):
     """Confirm a double opt-in token and enable the category preference.
 
@@ -272,19 +316,23 @@ def confirm_category_verification_for_client(data, authenticated_client):
     if payload["category"] == TRANSACTIONAL_CATEGORY or not is_canonical_category(payload["category"]):
         raise ApiValidationError({"token": "invalid"})
 
-    contact = Contact.objects.filter(id=payload["contact_id"]).first()
-    audience = Audience.objects.filter(id=payload["audience_id"]).first()
-    if contact is None or audience is None:
-        raise ApiValidationError({"token": "invalid"})
-
-    preference = apply_canonical_category_preference(
-        contact,
-        audience,
-        authenticated_client,
-        payload["category"],
-        enabled=True,
-        reason="double_opt_in_confirm",
-    )
+    issued_at = subscription_token_issued_at(payload)
+    with transaction.atomic():
+        contact = Contact.objects.select_for_update().filter(id=payload["contact_id"]).first()
+        audience = Audience.objects.filter(id=payload["audience_id"]).first()
+        if contact is None or audience is None:
+            raise ApiValidationError({"token": "invalid"})
+        _reject_stale_subscription_token(
+            contact, audience, authenticated_client, payload["category"], issued_at
+        )
+        preference = apply_canonical_category_preference(
+            contact,
+            audience,
+            authenticated_client,
+            payload["category"],
+            enabled=True,
+            reason="double_opt_in_confirm",
+        )
     return {
         "email": contact.normalized_email,
         "audience": audience.slug,

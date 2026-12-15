@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from mailing.models import (
     Audience,
+    CategoryPreference,
     Client,
     Contact,
     ContactSourceMetadata,
@@ -145,8 +146,8 @@ def request_public_verification(spec, email):
     if recent >= settings.RELAY_PUBLIC_SUBSCRIBE_EMAIL_LIMIT:
         raise ApiValidationError({"email": "rate_limited"}, status_code=429)
 
-    if subscription is None or subscription.status != SubscriptionStatus.PENDING:
-        Subscription.objects.update_or_create(
+    if subscription is None:
+        Subscription.objects.get_or_create(
             contact=contact,
             audience=scope.audience,
             client=client,
@@ -165,6 +166,7 @@ def request_public_verification(spec, email):
     return {"status": "verification_requested"}
 
 
+@transaction.atomic
 def confirm_public_verification(spec, token):
     """Enable the category and mark the client subscription subscribed."""
     client = load_public_client(spec)
@@ -172,12 +174,14 @@ def confirm_public_verification(spec, token):
     if confirmed["audience"] != spec.audience_slug or confirmed["category"]["tag"] != spec.category:
         raise ApiValidationError({"token": "invalid"})
 
-
     contact = Contact.objects.filter(normalized_email=confirmed["email"]).first()
     audience = Audience.objects.filter(organization=client.organization, slug=spec.audience_slug).first()
     if contact is None or audience is None:
         raise ApiValidationError({"token": "invalid"})
 
+    # The request records a pending membership. Its deletion invalidates the link.
+    if not Subscription.objects.select_for_update().filter(contact=contact, audience=audience, client=client).exists():
+        raise ApiValidationError({"token": "invalid"})
     now = timezone.now()
     subscribe_contact(contact, audience, client, verified_at=now)
     if contact.verified_at is None:
@@ -203,6 +207,7 @@ def recent_signups_from_ip(client, ip):
     ).count()
 
 
+@transaction.atomic
 def subscribe_public_single_optin(spec, email, consent):
     """Subscribe on submit, record consent evidence, and send the welcome email.
 
@@ -222,11 +227,19 @@ def subscribe_public_single_optin(spec, email, consent):
     }
     scope = validate_contact_scope(payload, client)
     contact, _ = upsert_contact(scope.email)
-    subscription = Subscription.objects.filter(contact=contact, audience=scope.audience, client=client).first()
+    subscription = Subscription.objects.select_for_update().filter(
+        contact=contact, audience=scope.audience, client=client
+    ).first()
     if subscription is not None and subscription.status == SubscriptionStatus.SUBSCRIBED:
         return {"status": "already_subscribed"}
     if (
         (subscription is not None and subscription.status == SubscriptionStatus.UNSUBSCRIBED)
+        or Subscription.objects.select_for_update().filter(
+            contact=contact, audience=scope.audience, client__isnull=True, status=SubscriptionStatus.UNSUBSCRIBED
+        ).exists()
+        or CategoryPreference.objects.select_for_update().filter(
+            contact=contact, audience=scope.audience, client=client, tag=spec.category, enabled=False
+        ).exists()
         or contact.global_unsubscribed_at
         or contact.hard_bounced_at
         or contact.complained_at

@@ -1,8 +1,9 @@
 """One-way Datamailer -> Mailchimp contact/tag sync.
 
 When a contact becomes an active member of a recipient-list tree node, Datamailer
-pushes the contact into the client's Mailchimp audience and applies the tag mapped
-to that node (see :class:`~mailing.models.MailchimpTagMapping`). Delivery uses an
+adds the tag mapped to that node to the contact's existing Mailchimp audience
+member (the contact must already exist in the audience; Datamailer never creates
+members) (see :class:`~mailing.models.MailchimpTagMapping`). Delivery uses an
 outbox (:class:`~mailing.models.MailchimpSync`) with exponential backoff, mirroring
 the CMP callback dispatcher.
 
@@ -186,17 +187,16 @@ def dispatch_mailchimp_sync(sync):
         return False
 
     try:
-        upsert_mailchimp_member(config, sync.email)
         add_mailchimp_member_tag(config, sync.email, sync.tag)
     except HTTPError as exc:
         # 4xx (except 429) are permanent: bad key, unknown list, invalid email.
         permanent = exc.code not in (429,) and 400 <= exc.code < 500
         mark_mailchimp_sync_failed(sync, _http_error_detail(exc), response_status=exc.code, permanent=permanent)
-        logger.warning("Mailchimp sync failed (%s) for %s: %s", exc.code, sync.email, sync.last_error)
+        logger.warning("Mailchimp sync %s failed with HTTP %s", sync.pk, exc.code)
         return False
     except (URLError, OSError) as exc:
         mark_mailchimp_sync_failed(sync, str(exc), response_status=None)
-        logger.warning("Mailchimp sync transport error for %s: %s", sync.email, exc)
+        logger.warning("Mailchimp sync %s transport error", sync.pk)
         return False
 
     mark_mailchimp_sync_delivered(sync)
@@ -225,15 +225,6 @@ def _mailchimp_request(config, method, path, payload):
     )
     with urlopen(request, timeout=config["timeout"]):
         return
-
-
-def upsert_mailchimp_member(config, email):
-    _mailchimp_request(
-        config,
-        "PUT",
-        f"/lists/{config['list_id']}/members/{subscriber_hash(email)}",
-        {"email_address": email, "status_if_new": "subscribed"},
-    )
 
 
 def add_mailchimp_member_tag(config, email, tag):

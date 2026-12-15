@@ -16,8 +16,6 @@ from mailing.models import (
     RecipientListImportJobStatus,
     RecipientListMember,
     RecipientListType,
-    Subscription,
-    SubscriptionStatus,
 )
 from mailing.services.api import ApiValidationError, isoformat, validate_contact_scope
 from mailing.services.contacts import normalize_email, upsert_contact
@@ -190,15 +188,16 @@ def validate_member_payload(data):
     except ValidationError as exc:
         raise ApiValidationError({"member.email": "invalid"}) from exc
 
-    subscribe_if_missing = member_data.get("subscribe_if_missing", False)
-    if not isinstance(subscribe_if_missing, bool):
+    # ``subscribe_if_missing`` is accepted for backward compatibility with old
+    # callers but is ignored: member upserts never create or change client
+    # subscriptions (see ``upsert_member``).
+    if not isinstance(member_data.get("subscribe_if_missing", False), bool):
         raise ApiValidationError({"member.subscribe_if_missing": "must_be_boolean"})
 
     return {
         "email": email.strip(),
         "active": validate_member_status(member_data.get("status")),
         "metadata": validate_metadata(member_data.get("metadata"), "member.metadata"),
-        "subscribe_if_missing": subscribe_if_missing,
     }
 
 
@@ -505,13 +504,10 @@ def upsert_member(recipient_list, source_object_key, member_data):
         member.save(update_fields=[*defaults.keys(), "updated_at"])
         created = False
 
-    if member_data.get("subscribe_if_missing") and member.active:
-        Subscription.objects.get_or_create(
-            contact=contact,
-            audience=recipient_list.audience,
-            client=recipient_list.client,
-            defaults={"status": SubscriptionStatus.SUBSCRIBED},
-        )
+    # Member upserts never create or change client subscriptions, on any
+    # request path (single, bulk, reconcile, import): list membership is an
+    # audience-scoping fact, not consent. Eligibility is enforced at campaign
+    # snapshot time; subscriptions come only from explicit subscribe flows.
     return member, created
 
 

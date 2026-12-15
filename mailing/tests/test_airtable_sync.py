@@ -40,6 +40,22 @@ def client_record(organization):
     return Client.objects.create(organization=organization, name="DTC Courses", slug="dtc-courses")
 
 
+def make_subscribed_contact(email, audience, client_record, **contact_kwargs):
+    contact = Contact.objects.create(
+        email=email,
+        normalized_email=email.lower(),
+        **contact_kwargs,
+    )
+    Subscription.objects.create(
+        contact=contact,
+        audience=audience,
+        client=client_record,
+        status=SubscriptionStatus.SUBSCRIBED,
+        verified_at="2026-01-01T00:00:00+00:00",
+    )
+    return contact
+
+
 def record(record_id, **fields):
     return {"id": record_id, "fields": fields}
 
@@ -54,19 +70,18 @@ def sync(records, audience, client_record, **kwargs):
     return sync_airtable_records(records, **params)
 
 
-def test_new_rows_subscribe_with_cohort_tag(audience, client_record):
+def test_existing_subscribed_contact_gets_cohort_tag(audience, client_record):
+    contact = make_subscribed_contact("learner@example.com", audience, client_record)
+
     report = sync(
-        [record("rec1", Email="New@Example.com", Name="New Learner")],
+        [record("rec1", Email="Learner@Example.com", Name="Learner")],
         audience,
         client_record,
         name_field="Name",
     )
 
-    assert report.counts["subscribed"] == 1
-    contact = Contact.objects.get(normalized_email="new@example.com")
-    subscription = Subscription.objects.get(contact=contact, audience=audience, client=client_record)
-    assert subscription.status == SubscriptionStatus.SUBSCRIBED
-    assert subscription.verified_at is not None
+    assert report.counts["tagged"] == 1
+    assert report.row_results[0]["action"] == "tagged"
     assert list(ContactTag.objects.filter(contact=contact).values_list("tag__slug", flat=True)) == [
         "mlops-zoomcamp-2026"
     ]
@@ -74,26 +89,35 @@ def test_new_rows_subscribe_with_cohort_tag(audience, client_record):
         contact=contact, audience=audience, client=client_record, source="airtable-course"
     )
     assert evidence.external_id == "rec1"
-    assert evidence.metadata["name"] == "New Learner"
-    assert report.row_results[0]["action"] == "subscribed"
+    assert evidence.metadata["name"] == "Learner"
 
 
 def test_rerun_is_idempotent(audience, client_record):
     rows = [record("rec1", Email="repeat@example.com")]
+    make_subscribed_contact("repeat@example.com", audience, client_record)
     first = sync(rows, audience, client_record)
     second = sync(rows, audience, client_record)
 
-    assert first.counts["subscribed"] == 1
-    assert second.counts["subscribed"] == 0
-    assert second.counts["already_subscribed"] == 1
+    assert first.counts["tagged"] == 1
+    assert second.counts["tagged"] == 0
+    assert second.counts["already_tagged"] == 1
     assert Contact.objects.filter(normalized_email="repeat@example.com").count() == 1
     assert Subscription.objects.filter(contact__normalized_email="repeat@example.com").count() == 1
 
 
-def test_suppressed_and_unsubscribed_are_never_resubscribed(audience, client_record):
-    suppressed = Contact.objects.create(
-        email="gone@example.com",
-        normalized_email="gone@example.com",
+def test_no_contacts_or_subscriptions_are_created(audience, client_record):
+    report = sync([record("rec1", Email="brand-new@example.com")], audience, client_record)
+
+    assert report.counts["skipped_missing_contact"] == 1
+    assert Contact.objects.count() == 0
+    assert Subscription.objects.count() == 0
+
+
+def test_suppressed_missing_or_unsubscribed_are_skipped(audience, client_record):
+    suppressed = make_subscribed_contact(
+        "gone@example.com",
+        audience,
+        client_record,
         global_unsubscribed_at="2026-01-01T00:00:00+00:00",
     )
     assert suppressed is not None
@@ -104,25 +128,30 @@ def test_suppressed_and_unsubscribed_are_never_resubscribed(audience, client_rec
         client=client_record,
         status=SubscriptionStatus.UNSUBSCRIBED,
     )
+    no_subscription = Contact.objects.create(email="bare@example.com", normalized_email="bare@example.com")
 
     report = sync(
         [
             record("rec1", Email="gone@example.com"),
             record("rec2", Email="out@example.com"),
+            record("rec3", Email="bare@example.com"),
+            record("rec4", Email="missing@example.com"),
         ],
         audience,
         client_record,
     )
 
     assert report.counts["skipped_suppressed"] == 1
-    assert report.counts["skipped_previously_unsubscribed"] == 1
-    assert report.counts["subscribed"] == 0
-    assert not ContactTag.objects.filter(contact__normalized_email="gone@example.com").exists()
-    assert not ContactTag.objects.filter(contact__normalized_email="out@example.com").exists()
+    assert report.counts["skipped_not_subscribed"] == 2
+    assert report.counts["skipped_missing_contact"] == 1
+    assert report.counts["tagged"] == 0
+    assert not ContactTag.objects.exists()
     assert Subscription.objects.get(contact=opted_out).status == SubscriptionStatus.UNSUBSCRIBED
+    assert not Subscription.objects.filter(contact=no_subscription).exists()
 
 
 def test_invalid_and_duplicate_rows_are_reported(audience, client_record):
+    make_subscribed_contact("dupe@example.com", audience, client_record)
     report = sync(
         [
             record("rec1", Email="not-an-email"),
@@ -136,25 +165,54 @@ def test_invalid_and_duplicate_rows_are_reported(audience, client_record):
 
     assert report.counts["invalid_rows"] == 2
     assert report.counts["duplicate_input_rows"] == 1
-    assert report.counts["subscribed"] == 1
+    assert report.counts["tagged"] == 1
     assert Contact.objects.filter(normalized_email="dupe@example.com").count() == 1
 
 
 def test_list_email_values_use_first_entry(audience, client_record):
+    make_subscribed_contact("list@example.com", audience, client_record)
     report = sync([record("rec1", Email=["list@example.com"])], audience, client_record)
 
-    assert report.counts["subscribed"] == 1
-    assert Contact.objects.filter(normalized_email="list@example.com").exists()
+    assert report.counts["tagged"] == 1
+    assert ContactTag.objects.filter(contact__normalized_email="list@example.com").exists()
 
 
-def test_dry_run_writes_nothing(audience, client_record):
-    report = sync([record("rec1", Email="dry@example.com")], audience, client_record, dry_run=True)
+def test_dry_run_writes_nothing_and_reports_skips_accurately(audience, client_record):
+    make_subscribed_contact("dry@example.com", audience, client_record)
+    make_subscribed_contact(
+        "suppressed@example.com",
+        audience,
+        client_record,
+        global_unsubscribed_at="2026-01-01T00:00:00+00:00",
+    )
+    report = sync(
+        [
+            record("rec1", Email="dry@example.com"),
+            record("rec2", Email="suppressed@example.com"),
+            record("rec3", Email="unknown@example.com"),
+        ],
+        audience,
+        client_record,
+        dry_run=True,
+    )
 
     assert report.dry_run is True
-    assert report.row_results[0]["action"] == "would_subscribe"
-    assert Contact.objects.count() == 0
-    assert Subscription.objects.count() == 0
+    assert report.row_results[0]["action"] == "would_tag"
+    assert report.counts["skipped_suppressed"] == 1
+    assert report.counts["skipped_missing_contact"] == 1
+    assert ContactTag.objects.count() == 0
     assert Tag.objects.count() == 0
+    assert ContactSourceMetadata.objects.count() == 0
+
+
+def test_dry_run_counts_unchanged_for_already_tagged(audience, client_record):
+    make_subscribed_contact("tagged@example.com", audience, client_record)
+    sync([record("rec1", Email="tagged@example.com")], audience, client_record)
+
+    dry = sync([record("rec1", Email="tagged@example.com")], audience, client_record, dry_run=True)
+
+    assert dry.counts["already_tagged"] == 1
+    assert dry.counts["tagged"] == 0
 
 
 def test_cohort_tag_slug_is_required(audience, client_record):
@@ -226,6 +284,7 @@ def test_config_validation_requires_token_base_table():
 
 
 def test_command_dry_run_reports_without_writes(capsys, monkeypatch, organization, audience, client_record):
+    make_subscribed_contact("cmd@example.com", audience, client_record)
     monkeypatch.setattr(
         "mailing.management.commands.sync_airtable_registrations.fetch_airtable_records",
         lambda config, max_records=0: [record("rec1", Email="cmd@example.com")],
@@ -255,7 +314,7 @@ def test_command_dry_run_reports_without_writes(capsys, monkeypatch, organizatio
     assert report["target"]["cohort_tag"] == "mlops-zoomcamp-2026"
     assert "secret-token" not in json.dumps(report)
     assert report["source"]["base_id"] == "appBASE"
-    assert Contact.objects.count() == 0
+    assert ContactTag.objects.count() == 0
 
 
 def test_command_rejects_unknown_audience(organization, client_record):
@@ -280,6 +339,7 @@ def test_command_rejects_unknown_audience(organization, client_record):
 
 
 def test_cohort_tag_is_slugified_for_lookup(audience, client_record):
+    make_subscribed_contact("slug@example.com", audience, client_record)
     sync([record("rec1", Email="slug@example.com")], audience, client_record, cohort_tag="MLOps Zoomcamp 2026")
 
     assert Tag.objects.filter(audience=audience, slug=slugify("MLOps Zoomcamp 2026")).exists()

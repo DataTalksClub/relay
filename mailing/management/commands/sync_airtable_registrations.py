@@ -15,7 +15,7 @@ from mailing.services.airtable_sync import (
 class Command(BaseCommand):
     help = (
         "Sync course registrations from an Airtable form view into Relay. "
-        "New rows become subscribed contacts with the cohort tag. "
+        "Only existing subscribers receive the cohort tag. No subscriptions are created or changed. "
         "The retired Airtable-to-Mailchimp poller is not used and stays disabled; "
         "this command never touches Mailchimp."
     )

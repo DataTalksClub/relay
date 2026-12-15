@@ -3,15 +3,16 @@
 Course signups start in an Airtable form. The retired path polled Airtable
 and pushed new rows into Mailchimp; that poller stays disabled. This module
 is the replacement: it reads eligible registration rows straight from the
-Airtable REST API and subscribes them in Relay with the cohort tag, so a
-course SOP never touches Mailchimp.
+Airtable REST API and tags the matching contacts in Relay with the cohort
+tag, so a course SOP never touches Mailchimp.
 
-Semantics mirror the single opt-in website signup
-(``subscribe_public_single_optin``): a form submit is consent, the contact
-is subscribed + verified in the course client/audience scope, and the
-cohort tag is assigned for campaign targeting. Suppressed or opted-out
-addresses are never resubscribed -- they are reported as skipped so the
-operator can clean the Airtable row instead.
+This path never creates contacts, never creates subscriptions and never
+resubscribes anything. For every registration row it looks up the existing
+contact by normalized email. Suppressed contacts (globally unsubscribed,
+hard bounced, complained) and contacts without an existing SUBSCRIBED
+subscription in the course client/audience scope are skipped and reported
+so the operator can clean the Airtable row instead. Only contacts that are
+already subscribed in the client scope get the cohort tag assigned.
 """
 
 from __future__ import annotations
@@ -23,10 +24,10 @@ from dataclasses import dataclass, field
 
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.utils import timezone
 from django.utils.text import slugify
 
 from mailing.models import (
+    Contact,
     ContactSourceMetadata,
     ContactTag,
     Subscription,
@@ -37,8 +38,6 @@ from mailing.services.contacts import (
     has_invalid_email_validation,
     normalize_email,
     normalize_tag_slug,
-    subscribe_contact,
-    upsert_contact,
 )
 
 AIRTABLE_API_BASE = "https://api.airtable.com/v0"
@@ -85,11 +84,12 @@ class AirtableSyncReport:
             "valid_rows": 0,
             "invalid_rows": 0,
             "duplicate_input_rows": 0,
+            "skipped_missing_contact": 0,
             "skipped_suppressed": 0,
-            "skipped_previously_unsubscribed": 0,
             "skipped_invalid_validation": 0,
-            "subscribed": 0,
-            "already_subscribed": 0,
+            "skipped_not_subscribed": 0,
+            "tagged": 0,
+            "already_tagged": 0,
             "tags_created": 0,
             "tag_memberships_created": 0,
         }
@@ -177,11 +177,16 @@ def sync_airtable_records(
     target=None,
     source=None,
 ):
-    """Upsert Airtable registration rows into Relay with the cohort tag.
+    """Tag already-subscribed contacts for Airtable registration rows.
 
-    Never resubscribes: globally suppressed contacts (unsubscribed, bounced,
-    complained) and already-unsubscribed subscriptions are skipped and
-    reported. Re-running over the same rows is idempotent.
+    Existing contacts are looked up by normalized email; nothing is ever
+    created at the contact or subscription level. Globally suppressed
+    contacts, contacts failing email validation, unknown contacts and
+    contacts without a SUBSCRIBED subscription in the target client scope
+    are skipped and reported. Re-running over the same rows is idempotent.
+
+    Dry run performs the same read-only lookups so skipped rows are
+    reported accurately, but never writes tags or source metadata.
     """
     tag_slug = slugify((cohort_tag or "").strip())
     if not tag_slug:
@@ -209,7 +214,7 @@ def sync_airtable_records(
             validate_email(normalized)
         except ValidationError:
             report.counts["invalid_rows"] += 1
-            report.invalid_rows.append({"record_id": record_id, "email": email, "errors": ["email is malformed"]})
+            report.invalid_rows.append({"record_id": record_id, "errors": ["email is malformed"]})
             continue
 
         if normalized in seen_emails:
@@ -217,7 +222,6 @@ def sync_airtable_records(
             report.skipped_rows.append(
                 {
                     "record_id": record_id,
-                    "email": normalized,
                     "reason": "duplicate_input",
                     "kept_record_id": seen_emails[normalized],
                 }
@@ -226,52 +230,61 @@ def sync_airtable_records(
         seen_emails[normalized] = record_id
         report.counts["valid_rows"] += 1
 
-        if dry_run:
-            report.row_results.append(
-                {
-                    "record_id": record_id,
-                    "email": normalized,
-                    "action": "would_subscribe",
-                    "cohort_tag": tag_slug,
-                }
-            )
+        contact = Contact.objects.filter(normalized_email=normalized).first()
+        if contact is None:
+            report.counts["skipped_missing_contact"] += 1
+            report.skipped_rows.append({"record_id": record_id, "reason": "missing_contact"})
             continue
-
-        contact, _ = upsert_contact(email)
-        contact.refresh_from_db()
         if (
             contact.global_unsubscribed_at is not None
             or contact.hard_bounced_at is not None
             or contact.complained_at is not None
         ):
             report.counts["skipped_suppressed"] += 1
-            report.skipped_rows.append({"record_id": record_id, "email": normalized, "reason": "suppressed_contact"})
+            report.skipped_rows.append({"record_id": record_id, "reason": "suppressed_contact"})
             continue
         if has_invalid_email_validation(contact):
             report.counts["skipped_invalid_validation"] += 1
-            report.skipped_rows.append(
-                {"record_id": record_id, "email": normalized, "reason": "invalid_email_validation"}
-            )
+            report.skipped_rows.append({"record_id": record_id, "reason": "invalid_email_validation"})
             continue
         existing = Subscription.objects.filter(contact=contact, audience=audience, client=client).first()
-        if existing is not None and existing.status == SubscriptionStatus.UNSUBSCRIBED:
-            report.counts["skipped_previously_unsubscribed"] += 1
-            report.skipped_rows.append(
-                {"record_id": record_id, "email": normalized, "reason": "previously_unsubscribed"}
+        if existing is None or existing.status != SubscriptionStatus.SUBSCRIBED:
+            report.counts["skipped_not_subscribed"] += 1
+            report.skipped_rows.append({"record_id": record_id, "reason": "not_subscribed"})
+            continue
+
+        if dry_run:
+            already_membership = ContactTag.objects.filter(
+                contact=contact, tag__audience=audience, tag__slug=tag_slug
+            ).exists()
+            tag_exists = report.counts["tags_created"] or Tag.objects.filter(audience=audience, slug=tag_slug).exists()
+            if already_membership:
+                report.counts["already_tagged"] += 1
+                action = "unchanged"
+            else:
+                report.counts["tagged"] += 1
+                action = "would_tag"
+            if not already_membership:
+                if not tag_exists:
+                    report.counts["tags_created"] += 1
+                report.counts["tag_memberships_created"] += 1
+            report.row_results.append(
+                {
+                    "record_id": record_id,
+                    "action": action,
+                    "cohort_tag": tag_slug,
+                }
             )
             continue
 
-        now = timezone.now()
-        already = existing is not None and existing.status == SubscriptionStatus.SUBSCRIBED
-        subscribe_contact(contact, audience, client, verified_at=now)
         tag_created, membership_created = _assign_cohort_tag(contact, audience, cohort_tag)
         _record_source(contact, audience, client, record_id, fields, name_field)
-        if already and not tag_created and not membership_created:
-            report.counts["already_subscribed"] += 1
-            action = "unchanged"
+        if membership_created or tag_created:
+            report.counts["tagged"] += 1
+            action = "tagged"
         else:
-            report.counts["subscribed"] += 1
-            action = "subscribed"
+            report.counts["already_tagged"] += 1
+            action = "unchanged"
         if tag_created:
             report.counts["tags_created"] += 1
         if membership_created:
@@ -279,7 +292,6 @@ def sync_airtable_records(
         report.row_results.append(
             {
                 "record_id": record_id,
-                "email": normalized,
                 "action": action,
                 "cohort_tag": tag_slug,
             }

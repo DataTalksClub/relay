@@ -7,8 +7,8 @@ course registrations must land in Relay directly, with the cohort tag, and
 never pass through Mailchimp.
 
 The Relay-side replacement is the `sync_airtable_registrations` management
-command. It reads eligible rows from the Airtable REST API and subscribes
-them in Relay with the cohort tag. Re-running it over the same rows is
+command. It reads eligible rows from the Airtable REST API and tags
+existing Relay subscribers. Re-running it over the same rows is
 idempotent.
 
 ## What it does per row
@@ -19,11 +19,9 @@ idempotent.
   hard-bounced, complained), contacts Relay flagged as undeliverable, and
   subscriptions that already opted out. Skips are listed in the report so the
   operator can clean the Airtable row.
-- Otherwise subscribes + verifies the contact in the course
-  organization/audience/client scope (same single opt-in semantics as the
-  website signup: a form submit is consent), assigns the cohort tag used for
-  campaign targeting, and stores the Airtable record id as signup evidence
-  (`ContactSourceMetadata` source `airtable-course`).
+- Skips unknown contacts and anyone without an active subscription in
+  the course audience and client. Only existing subscribers receive the tag
+  and Airtable source metadata. No contact or subscription is created or verified.
 
 ## Configuration
 

@@ -418,3 +418,37 @@ def test_other_events_remain_download_only_by_default(client, event, enqueued):
     response = client.post("/m/test-talk/confirm", {"t": token})
     assert TransactionalMessage.objects.count() == 1
     assert "sent the download link" not in response.content.decode()
+
+
+def test_token_replay_after_unsubscribe_is_stale(client, event, enqueued):
+    submit(client)
+    token = confirm_url(TransactionalMessage.objects.get())
+    assert client.post("/m/test-talk/confirm", {"t": token}).status_code == 200
+    Subscription.objects.update(status=SubscriptionStatus.UNSUBSCRIBED)
+    replay = client.post("/m/test-talk/confirm", {"t": token})
+    assert replay.status_code == 403
+    assert Subscription.objects.get().status == SubscriptionStatus.UNSUBSCRIBED
+
+
+def test_confirmed_token_replay_does_not_recreate_missing_membership(client, event, enqueued):
+    submit(client)
+    token = confirm_url(TransactionalMessage.objects.get())
+    assert client.post("/m/test-talk/confirm", {"t": token}).status_code == 200
+    Subscription.objects.all().delete()
+    replay = client.post("/m/test-talk/confirm", {"t": token})
+    assert replay.status_code == 403
+    assert Subscription.objects.count() == 0
+
+
+def test_superseded_token_is_stale_after_resignup(client, event, enqueued):
+    with override_settings(
+        RELAY_LEADS_RESEND_SECONDS=0, RELAY_LEADS_EMAIL_LIMIT=10, RELAY_LEADS_IP_LIMIT=10
+    ):
+        submit(client)
+        first = confirm_url(TransactionalMessage.objects.order_by("id").first())
+        submit(client)
+        second = confirm_url(TransactionalMessage.objects.order_by("id").last())
+    assert first != second
+    assert client.post("/m/test-talk/confirm", {"t": first}).status_code == 403
+    assert client.post("/m/test-talk/confirm", {"t": second}).status_code == 200
+    assert Subscription.objects.get().status == SubscriptionStatus.SUBSCRIBED

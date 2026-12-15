@@ -277,7 +277,7 @@ def test_recipient_list_member_upsert_creates_list_and_member_idempotently(clien
     assert get_response.json()["recipient_list"]["member_count"] == 1
 
 
-def test_member_subscribe_if_missing_creates_only_missing_client_subscription(
+def test_legacy_subscribe_if_missing_never_grants_consent(
     client, audience, api_client_record,
 ):
     unsubscribed = Contact.objects.create(email="leave-me@example.com", verified_at=timezone.now())
@@ -328,15 +328,11 @@ def test_member_subscribe_if_missing_creates_only_missing_client_subscription(
         assert response.status_code == 200
 
     created = Contact.objects.get(email="new-user@example.com")
-    assert Subscription.objects.get(
-        contact=created, audience=audience, client=api_client_record,
-    ).status == SubscriptionStatus.SUBSCRIBED
+    assert not Subscription.objects.filter(
+        contact__in=[created, globally_suppressed, bounced, complained],
+    ).exists()
     existing.refresh_from_db()
     assert existing.status == SubscriptionStatus.UNSUBSCRIBED
-    global_subscription = Subscription.objects.get(
-        contact=globally_suppressed, audience=audience, client=api_client_record,
-    )
-    assert global_subscription.status == SubscriptionStatus.SUBSCRIBED
     globally_suppressed.refresh_from_db()
     assert globally_suppressed.global_unsubscribed_at is not None
 
@@ -354,7 +350,7 @@ def test_member_subscribe_if_missing_creates_only_missing_client_subscription(
         row.email: row
         for row in CampaignRecipient.objects.filter(campaign=campaign)
     }
-    assert by_email["new-user@example.com"].status == CampaignRecipientStatus.PENDING
+    assert by_email["new-user@example.com"].skip_reason == CampaignRecipientSkipReason.SUPPRESSED
     assert by_email[unsubscribed.email].skip_reason == CampaignRecipientSkipReason.CLIENT_UNSUBSCRIBE
     assert by_email[globally_suppressed.email].skip_reason == CampaignRecipientSkipReason.GLOBAL_UNSUBSCRIBE
     assert by_email[bounced.email].skip_reason == CampaignRecipientSkipReason.HARD_BOUNCE
@@ -1365,6 +1361,21 @@ def test_contact_upsert_accepts_validation_and_suppression_inputs_idempotently(c
     assert second.json()["email_validation"]["status"] == EmailValidationStatus.EXTERNALLY_VALIDATED
     assert Contact.objects.count() == 1
     assert Subscription.objects.count() == 1
+
+
+def test_contact_sync_cannot_clear_suppressions(client, audience, api_client_record):
+    scope = {"email": "stop@example.com", "audience": audience.slug, "client": api_client_record.slug}
+    keys = ("global_unsubscribed", "hard_bounced", "complained")
+    first = None
+    for value in (True, True, False):
+        response = post_json(client, "mailing:api_contacts", scope | {"suppression": dict.fromkeys(keys, value)})
+        assert response.status_code == 200
+        contact = Contact.objects.get()
+        stamps = tuple(getattr(contact, key + "_at") for key in keys)
+        assert all(stamps)
+        if first is None:
+            first = stamps
+        assert stamps == first
 
 
 def test_contact_preferences_api_reads_defaults_and_updates_categories(client, audience, api_client_record):
@@ -2445,3 +2456,127 @@ def test_validation_errors_are_structured_and_do_not_partially_mutate(
     assert Contact.objects.count() == 0
     assert Subscription.objects.count() == 0
     assert ContactTag.objects.count() == 0
+
+
+def test_verification_only_updates_active_membership(client, audience, api_client_record):
+    for status in (SubscriptionStatus.SUBSCRIBED, SubscriptionStatus.PENDING, SubscriptionStatus.UNSUBSCRIBED):
+        contact = Contact.objects.create(email=f"{status}@example.com")
+        subscription = Subscription.objects.create(
+            contact=contact, audience=audience, client=api_client_record, status=status
+        )
+        payload = {"email": contact.email, "audience": audience.slug, "client": api_client_record.slug, "verified": True}
+        assert post_json(client, "mailing:api_contacts", payload).status_code == 200
+        subscription.refresh_from_db()
+        assert subscription.status == status
+        assert bool(subscription.verified_at) == (status == SubscriptionStatus.SUBSCRIBED)
+        assert Contact.objects.get(pk=contact.pk).verified_at is None
+
+
+def test_api_upsert_omitted_status_never_creates_subscription(client, audience, api_client_record):
+    response = post_json(
+        client,
+        "mailing:api_contacts",
+        {
+            "email": "person@example.com",
+            "audience": audience.slug,
+            "client": api_client_record.slug,
+        },
+    )
+
+    assert response.status_code == 200
+    assert Subscription.objects.count() == 0
+
+
+def test_api_upsert_omitted_status_preserves_pending_subscription(client, audience, api_client_record):
+    contact = Contact.objects.create(email="person@example.com", normalized_email="person@example.com")
+    Subscription.objects.create(
+        contact=contact,
+        audience=audience,
+        client=api_client_record,
+        status=SubscriptionStatus.PENDING,
+    )
+
+    response = post_json(
+        client,
+        "mailing:api_contacts",
+        {
+            "email": "person@example.com",
+            "audience": audience.slug,
+            "client": api_client_record.slug,
+        },
+    )
+
+    subscription = Subscription.objects.get()
+    assert response.status_code == 200
+    assert subscription.status == SubscriptionStatus.PENDING
+
+
+def test_api_upsert_subscribed_does_not_promote_pending(client, audience, api_client_record):
+    contact = Contact.objects.create(email="person@example.com", normalized_email="person@example.com")
+    Subscription.objects.create(
+        contact=contact,
+        audience=audience,
+        client=api_client_record,
+        status=SubscriptionStatus.PENDING,
+    )
+
+    response = post_json(
+        client,
+        "mailing:api_contacts",
+        {
+            "email": "person@example.com",
+            "audience": audience.slug,
+            "client": api_client_record.slug,
+            "status": "subscribed",
+            "verified": True,
+        },
+    )
+
+    subscription = Subscription.objects.get()
+    assert response.status_code == 200
+    assert subscription.status == SubscriptionStatus.PENDING
+
+
+@pytest.mark.parametrize("requested", ["subscribed", "pending", "unsubscribed", None])
+def test_generic_upsert_preserves_optout(client, audience, api_client_record, requested):
+    contact = Contact.objects.create(email="person@example.com")
+    when = timezone.now()
+    subscription = Subscription.objects.create(
+        contact=contact, audience=audience, client=api_client_record,
+        status=SubscriptionStatus.UNSUBSCRIBED, unsubscribed_at=when,
+        unsubscribe_reason="member request",
+    )
+    payload = {
+        "email": contact.email, "audience": audience.slug, "client": api_client_record.slug,
+        "verified": True,
+    }
+    if requested is not None:
+        payload["status"] = requested
+    response = post_json(client, "mailing:api_contacts", payload)
+    assert response.status_code == 200
+    subscription.refresh_from_db()
+    assert subscription.status == SubscriptionStatus.UNSUBSCRIBED
+    assert subscription.unsubscribed_at == when
+    assert subscription.unsubscribe_reason == "member request"
+    assert not EmailEvent.objects.filter(contact=contact, event_type="subscribe").exists()
+
+
+def test_api_upsert_subscribed_creates_absent_subscription(client, audience, api_client_record):
+    Contact.objects.create(email="person@example.com", normalized_email="person@example.com")
+
+    response = post_json(
+        client,
+        "mailing:api_contacts",
+        {
+            "email": "person@example.com",
+            "audience": audience.slug,
+            "client": api_client_record.slug,
+            "status": "subscribed",
+            "verified": True,
+        },
+    )
+
+    subscription = Subscription.objects.get()
+    assert response.status_code == 200
+    assert subscription.status == SubscriptionStatus.SUBSCRIBED
+    assert subscription.verified_at is not None

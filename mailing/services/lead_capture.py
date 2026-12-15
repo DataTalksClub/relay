@@ -44,6 +44,7 @@ from mailing.models import (
 )
 from mailing.services.categories import TRANSACTIONAL_CATEGORY
 from mailing.services.contacts import upsert_contact
+from mailing.services.tokens import token_hash
 from mailing.services.transactional import TransactionalSendRejected, send_transactional_email_for_client
 
 logger = logging.getLogger(__name__)
@@ -278,6 +279,7 @@ def request_lead(event, *, email, name="", consent=False, evidence=None):
             )
             status = SignupResult("sent")
             metadata["confirmation_sent_at"] = now.isoformat()
+            metadata["confirmation_token_hash"] = token_hash(token)
             metadata["confirmation_count"] = int(metadata.get("confirmation_count", 0)) + 1
         except TransactionalSendRejected:
             status = SignupResult("suppressed")
@@ -345,7 +347,7 @@ def confirm_lead(event, token, *, ip=""):
     scope = leads_scope()
     now = timezone.now()
     with transaction.atomic():
-        contact = Contact.objects.filter(id=contact_id).first()
+        contact = Contact.objects.select_for_update().filter(id=contact_id).first()
         record = (
             ContactSourceMetadata.objects.select_for_update()
             .filter(contact_id=contact_id, audience=scope.audience, client=scope.client, source=event.source)
@@ -353,6 +355,28 @@ def confirm_lead(event, token, *, ip=""):
         )
         if contact is None or record is None:
             raise LeadError("invalid_token")
+        stored = dict(record.metadata or {})
+        subscription = (
+            Subscription.objects.select_for_update()
+            .filter(contact=contact, audience=scope.audience, client=scope.client)
+            .first()
+        )
+        if subscription is None or contact.global_unsubscribed_at or contact.hard_bounced_at or contact.complained_at:
+            raise LeadError("invalid_token", status=403)
+        if Subscription.objects.select_for_update().filter(
+            contact=contact, audience=scope.audience, client__isnull=True, status=SubscriptionStatus.UNSUBSCRIBED
+        ).exists():
+            raise LeadError("invalid_token", status=403)
+        # An existing receipt is idempotent and cannot restore a lost membership.
+        if stored.get("confirmed_at") and subscription.status == SubscriptionStatus.SUBSCRIBED:
+            return contact, stored
+        expected = stored.get("confirmation_token_hash")
+        if expected and expected != token_hash(token):
+            raise LeadError("invalid_token", status=403)
+        if subscription.status == SubscriptionStatus.UNSUBSCRIBED:
+            issued = _parse_time(stored.get("confirmation_sent_at"))
+            if not expected or not issued or not subscription.unsubscribed_at or issued <= subscription.unsubscribed_at:
+                raise LeadError("invalid_token", status=403)
         metadata = _apply_confirmation(contact, record, scope, event, token, ip=ip, now=now)
     return contact, metadata
 

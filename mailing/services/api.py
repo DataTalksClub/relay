@@ -533,7 +533,6 @@ def _normalize_submit_recipients(recipients):
             normalized.append({
                 "source_object_key": email.lower() or f"recipient-{index}",
                 "email": email,
-                "subscribe_if_missing": True,
             })
             continue
         if not isinstance(raw, dict):
@@ -542,7 +541,6 @@ def _normalize_submit_recipients(recipients):
         if not member.get("source_object_key"):
             email = str(member.get("email") or "").strip().lower()
             member["source_object_key"] = email or f"recipient-{index}"
-        member.setdefault("subscribe_if_missing", True)
         normalized.append(member)
     return normalized
 
@@ -1542,7 +1540,7 @@ def apply_validation_input(contact, data):
     return updates
 
 
-def apply_suppression_input(contact, data):
+def apply_suppression_input(contact, data, *, allow_clear=False):
     suppression = data.get("suppression")
     if suppression in (None, ""):
         return []
@@ -1559,8 +1557,10 @@ def apply_suppression_input(contact, data):
         if payload_key not in suppression:
             continue
         is_enabled = validate_bool(suppression.get(payload_key), f"suppression.{payload_key}")
+        if not is_enabled and not allow_clear:
+            continue
         value = now if is_enabled else None
-        if getattr(contact, field_name) != value and not (is_enabled and getattr(contact, field_name) is not None):
+        if is_enabled != (getattr(contact, field_name) is not None):
             setattr(contact, field_name, value)
             updates.append(field_name)
     return updates
@@ -1570,57 +1570,45 @@ def apply_suppression_input(contact, data):
 def upsert_contact_for_client(data, authenticated_client):
     scope = validate_contact_scope(data, authenticated_client)
     tags = validate_tags(data.get("tags"))
-    status = validate_status(data.get("status"))
+    raw_status = data.get("status")
+    status = None if raw_status in (None, "") else validate_status(raw_status)
     verified = data.get("verified", False)
     if not isinstance(verified, bool):
         raise ApiValidationError({"verified": "must_be_boolean"})
 
     contact, _ = upsert_contact(scope.email)
     contact_updates = apply_validation_input(contact, data)
-    contact_updates.extend(apply_suppression_input(contact, data))
+    contact_updates.extend(apply_suppression_input(contact, data, allow_clear=False))
     if contact_updates:
         contact_updates.append("updated_at")
         contact.save(update_fields=sorted(set(contact_updates)))
 
-    existing_subscription = Subscription.objects.filter(
-        contact=contact,
-        audience=scope.audience,
-        client=scope.client,
-    ).first()
-    verified_at = None
-    if verified:
-        verified_at = existing_subscription.verified_at if existing_subscription else timezone.now()
-        verified_at = verified_at or timezone.now()
-    unsubscribed_at = None
-    if status == SubscriptionStatus.UNSUBSCRIBED:
-        unsubscribed_at = existing_subscription.unsubscribed_at if existing_subscription else timezone.now()
-        unsubscribed_at = unsubscribed_at or timezone.now()
-
-    subscription, _ = Subscription.objects.update_or_create(
-        contact=contact,
-        audience=scope.audience,
-        client=scope.client,
-        defaults={
-            "status": status,
-            "verified_at": verified_at,
-            "unsubscribed_at": unsubscribed_at,
-            "unsubscribe_reason": "",
-        },
-    )
-    if (
-        existing_subscription is not None
-        and existing_subscription.status == SubscriptionStatus.UNSUBSCRIBED
-        and status == SubscriptionStatus.SUBSCRIBED
-    ):
-        event = EmailEvent.objects.create(
+    # upsert_contact locks the contact for this transaction. Never infer
+    # subscription intent from a verification update or a list upload.
+    if status is not None:
+        now = timezone.now()
+        subscription, created = Subscription.objects.select_for_update().get_or_create(
             contact=contact,
-            client=scope.client,
             audience=scope.audience,
-            event_type=EmailEventType.SUBSCRIBE,
-            metadata={"source": "api"},
+            client=scope.client,
+            defaults={
+                "status": status,
+                "verified_at": now if verified and status == SubscriptionStatus.SUBSCRIBED else None,
+                "unsubscribed_at": now if status == SubscriptionStatus.UNSUBSCRIBED else None,
+            },
         )
-        emit_cmp_contact_event(event)
-        emit_client_callback(event)
+        if not created and subscription.status != SubscriptionStatus.UNSUBSCRIBED:
+            if status == SubscriptionStatus.UNSUBSCRIBED:
+                subscription.status = status
+                subscription.unsubscribed_at = now
+                subscription.save(update_fields=["status", "unsubscribed_at", "updated_at"])
+    if verified and status in (None, SubscriptionStatus.SUBSCRIBED):
+        # Verification may enrich an existing active membership only.
+        now = timezone.now()
+        Subscription.objects.filter(
+            contact=contact, audience=scope.audience, client=scope.client,
+            status=SubscriptionStatus.SUBSCRIBED, verified_at__isnull=True,
+        ).update(verified_at=now, updated_at=now)
 
     for tag_name in tags:
         assign_tag(contact, scope.audience, tag_name)
@@ -1807,7 +1795,18 @@ def subscribe_for_client(data, authenticated_client):
     tags = validate_tags(data.get("tags"))
     category = validate_optional_category(data.get("category"))
     contact, _ = upsert_contact(scope.email)
+    was_unsubscribed = Subscription.objects.select_for_update().filter(
+        contact=contact, audience=scope.audience, client=scope.client,
+        status=SubscriptionStatus.UNSUBSCRIBED,
+    ).exists()
     subscribe_contact(contact, scope.audience, scope.client)
+    if was_unsubscribed:
+        event = EmailEvent.objects.create(
+            contact=contact, client=scope.client, audience=scope.audience,
+            event_type=EmailEventType.SUBSCRIBE, metadata={"source": "api"},
+        )
+        emit_cmp_contact_event(event)
+        emit_client_callback(event)
 
     if category is not None:
         apply_canonical_category_preference(
@@ -1970,7 +1969,7 @@ def update_contact_validation_for_client(contact_id, data, authenticated_client)
 @transaction.atomic
 def update_contact_suppression_for_client(contact_id, data, authenticated_client):
     contact, scope = validate_existing_contact_scope(contact_id, data, authenticated_client)
-    updates = apply_suppression_input(contact, {"suppression": data})
+    updates = apply_suppression_input(contact, {"suppression": data}, allow_clear=True)
     reason = validate_reason(data.get("reason"), "reason")
     if updates:
         contact.save(update_fields=sorted(set(updates + ["updated_at"])))
