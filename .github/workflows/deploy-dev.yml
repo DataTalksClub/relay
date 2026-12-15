@@ -159,6 +159,25 @@ jobs:
 
       - uses: astral-sh/setup-uv@v7
 
+      - name: Verify the release tag resolves to the built digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+          IMAGE_DIGEST: ${{ needs.build-and-push.outputs.image_digest }}
+        run: |
+          uv run --no-project --with pyyaml python - <<'PY'
+          import os
+
+          from scripts.relay_prod_release import registry_digests
+
+          image = f"{os.environ['IMAGE_REF']}:{os.environ['IMAGE_TAG']}"
+          digest = registry_digests({"web": image})["web"]
+          if digest != os.environ["IMAGE_DIGEST"]:
+              raise SystemExit("Release tag does not resolve to the built digest")
+          print(f"Verified {image} at {digest}")
+          PY
+
       - name: Candidate database ownership and migration preflight (before rolling switch)
         env:
           PREFLIGHT_SSH_KEY: ${{ secrets.RELAY_PREFLIGHT_SSH_KEY }}

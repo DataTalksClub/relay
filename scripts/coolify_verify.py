@@ -101,7 +101,8 @@ def describe_applications(applications: list[dict]) -> str:
     return "; ".join(parts) if parts else "<no applications>"
 
 
-def coolify_ready(applications: list[dict] | None, want_image: str, new_services: frozenset = frozenset()) -> tuple[bool, str, bool]:
+def coolify_ready(applications: list[dict] | None, want_image: str | dict[str, str],
+                  new_services: frozenset = frozenset()) -> tuple[bool, str, bool]:
     """Evaluate one Coolify poll.
 
     Returns (ready, reason, fatal). ``fatal`` means the deploy is
@@ -133,17 +134,25 @@ def coolify_ready(applications: list[dict] | None, want_image: str, new_services
     skipped: list[str] = []
     fatal = False
     evaluated = 0
+    seen = set()
     for app in applications:
         label = _name(app) or "?"
         if app.get("exclude_from_status"):
             skipped.append(label)
             continue
+        expected = want_image
+        if isinstance(want_image, dict):
+            if label not in want_image or label in seen:
+                problems.append(f"{label}: unexpected or duplicate Coolify application")
+                continue
+            seen.add(label)
+            expected = want_image[label]
         evaluated += 1
         image = str(app.get("image", "") or "")
         status = _status(app)
         lowered = status.lower()
-        if image != want_image:
-            problems.append(f"{label}: image {image!r} != {want_image!r}")
+        if image != expected:
+            problems.append(f"{label}: image {image!r} != {expected!r}")
         if not status.startswith("running"):
             problems.append(f"{label}: status {status!r} not running")
         elif "unhealthy" in lowered:
@@ -153,17 +162,19 @@ def coolify_ready(applications: list[dict] | None, want_image: str, new_services
         # added by this deploy reports "exited" until Coolify first starts
         # it; that is not a crash. A real crash of the new container is
         # still fatal through this gate and runtime_ready's Docker evidence.
-        if image != want_image:
+        if image != expected:
             continue
         fatal_tokens = tuple(t for t in FATAL_SUBSTRINGS if not (label in new_services and t == "exited"))
         if any(token in lowered for token in fatal_tokens):
             problems.append(f"{label}: fatal status {status!r}")
             fatal = True
+    if isinstance(want_image, dict) and (missing := sorted(want_image.keys() - seen)):
+        problems.append(f"missing expected Coolify applications {missing}")
     if problems:
         skipped_note = f"; skipped excluded: {', '.join(skipped)}" if skipped else ""
         return False, "; ".join(problems) + skipped_note, fatal
     skipped_note = f" (skipped excluded: {', '.join(skipped)})" if skipped else ""
-    return True, f"all {evaluated} apps on {want_image} and running{skipped_note}", False
+    return True, f"all {evaluated} apps on expected images and running{skipped_note}", False
 
 
 def release_matches(payload: dict | None, want_tag: str, want_sha: str | None = None) -> tuple[bool, str]:
@@ -197,7 +208,7 @@ def release_matches(payload: dict | None, want_tag: str, want_sha: str | None = 
 
 def deploy_ready(
     applications: list[dict] | None,
-    want_image: str,
+    want_image: str | dict[str, str],
     health_payload: dict | None,
     want_tag: str,
     want_sha: str | None = None,
@@ -222,7 +233,7 @@ def deploy_ready(
     return True, f"coolify ready and {rel_reason}", False
 
 
-def service_ready(service: dict, want_image: str, payload: dict | None,
+def service_ready(service: dict, want_image: str | dict[str, str], payload: dict | None,
                   want_tag: str, want_sha: str, new_services: frozenset = frozenset()) -> tuple[bool, str, bool]:
     """Wait for the service rollout as well as the public rolling follower.
 
@@ -259,8 +270,9 @@ def _parse_time(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
 
-def runtime_ready(snapshot: dict, baseline: dict, names: set[str], want: str,
-                  unhealthy_grace: float = DEFAULT_UNHEALTHY_GRACE_SECONDS) -> tuple[bool, str, bool]:
+def runtime_ready(snapshot: dict, baseline: dict, names: set[str], want: str | dict[str, str],
+                  unhealthy_grace: float = DEFAULT_UNHEALTHY_GRACE_SECONDS, *,
+                  digests: dict[str, str] | None = None) -> tuple[bool, str, bool]:
     """Actual Docker evidence, including replacement on same-tag redeploys.
 
     A new container that is ``unhealthy`` is fatal only once it is older than
@@ -299,11 +311,15 @@ def runtime_ready(snapshot: dict, baseline: dict, names: set[str], want: str,
     for name in sorted(names):
         item = by_name[name]
         created = _parse_time(item["created"])
-        if item["id"] in old_ids or created <= started_after or item["image"] != want:
+        expected = want[name] if isinstance(want, dict) else want
+        if item["id"] in old_ids or created <= started_after or item["image"] != expected:
             return False, f"runtime {name}: old container/image still present", False
+        if digests is not None and item["image_id"] != digests[name]:
+            return False, f"runtime {name}: image digest differs from the release plan", True
         if item["status"] != "running" or not item["image_id"] or item["health"] not in {None, "healthy"}:
             return False, f"runtime {name}: not running/healthy yet", False
-    return True, f"all {len(names)} actual containers replaced and running on {want}", False
+    image_summary = "expected images" if isinstance(want, dict) else want
+    return True, f"all {len(names)} actual containers replaced and running on {image_summary}", False
 
 
 def inspect_runtime(timeout=30):
@@ -343,6 +359,12 @@ def verify(*, timeout: float | None = None, interval: float = 5) -> int:
     want = f"{os.environ['IMAGE_REF']}:{want_tag}"
     baseline = json.loads(Path(".tmp/relay-container-baseline.json").read_text())
     names = set(json.loads(os.environ["EXPECTED_SERVICES"]))
+    digests = None
+    if "EXPECTED_IMAGES" in os.environ:
+        want = json.loads(os.environ["EXPECTED_IMAGES"])
+        digests = json.loads(os.environ["EXPECTED_IMAGE_DIGESTS"])
+        if set(want) != names or set(digests) != names:
+            raise ValueError("Expected image and digest maps must cover the exact planned service set")
     # Services this deploy adds (absent before it), e.g. a new worker.
     # Without named baseline evidence nothing counts as new (keep fail-fast).
     baseline_names = {item.get("name") for item in baseline.get("containers", [])}
@@ -396,7 +418,9 @@ def verify(*, timeout: float | None = None, interval: float = 5) -> int:
                 if remaining <= 0:
                     raise TimeoutError("verification deadline reached")
                 runtime = inspect_runtime(timeout=min(30, remaining))
-                runtime_ok, runtime_reason, runtime_fatal = runtime_ready(runtime, baseline, names, want, unhealthy_grace)
+                runtime_ok, runtime_reason, runtime_fatal = runtime_ready(
+                    runtime, baseline, names, want, unhealthy_grace, digests=digests,
+                )
                 ready = ready and runtime_ok
                 fatal = fatal or runtime_fatal
                 last = f"{reason}; {runtime_reason}"

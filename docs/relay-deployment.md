@@ -131,6 +131,88 @@ The retired `Deploy Relay Development` SSM/health-poll workflow
 deploy-dev.yml. The Coolify workflows verify their own entry point after
 each deploy.
 
+### PgBouncer rollout and application rollback
+
+The normal production workflow checks out the selected release's Compose
+template. On an application rollback to a template that predates PgBouncer
+and the PostgreSQL connection monitor, it retains both live definitions
+only when they match the workflow's trusted sidecar configuration, including
+the network and observation command. It checks both actual sidecar containers
+against their saved image tags, registry digests and health before applying
+the plan. It leaves the public rolling application's pool settings in place.
+The application containers get the earlier release's commands and routing.
+The earlier release below predates the PgBouncer settings in Django and uses
+the direct database URL. The public follower continues to use the normal
+tag-based rolling switch.
+
+Use these exact inputs to select the releases for the December 15 rollout.
+Dispatch is subject to the production reviewer and the separate maintenance
+gate below.
+
+| Input | Forward | Application rollback |
+|---|---|---|
+| `image_tag` | `20261215-030305-84c6e24` | `20261214-101131-59a2c04` |
+| `dev_run_id` | [49450540328](https://github.com/DataTalksClub/relay/actions/runs/49450540328) | [49260705531](https://github.com/DataTalksClub/relay/actions/runs/49260705531) |
+| `expected_image_digest` | `sha256:47b384f06de53fed13f6c61d6e68e67f20b00fcb8037420ef94343101740ed89` | `sha256:9dfdf4969feee4a64336fb96116ce9f48a4eb458513a62265d8c00a6e02cad55` |
+
+The forward plan has 35 services at the candidate digest. The rollback plan
+has 33 application services at the prior digest and two sidecars at the
+candidate digest. The release guard still rejects unknown live service names
+and web configuration drift. The runtime gate requires the exact planned
+service set, new and healthy containers with their per-service image digests,
+and the public tag and source SHA. For the rolling app, confirm the actual
+public container digest independently as part of the production readback.
+Both the Compose web and public rolling web used the rollback digest during
+the December 15 read-only inspection.
+
+The release workflow configures the connection monitor to call
+`monitor_postgres_connections --once` on each sample. That command prints
+utilization and returns before alert evaluation, including above 80%. The
+monitor gets no SMTP mount or configuration. To validate on development
+without a monitor container, execute that same command in the already
+running development web container. It reads shared PostgreSQL statistics
+through the development DSN. The operator owns the internal test message.
+
+#### Maintenance gate for the three exited components
+
+[Run 49452824619](https://github.com/DataTalksClub/relay/actions/runs/49452824619)
+was rejected by the Compose guard before applying the release. The stored
+production source contains image-only entries for `provider-events-worker-4`,
+`provider-events-worker-5`, and `provider-events-worker-6` at
+`20261212-192539-348463b`. All three containers are exited. Their Coolify
+components are already excluded from aggregate status and have no domain.
+`provider-events-worker`, `provider-events-worker-2`, and
+`provider-events-worker-3` are the running consumers.
+
+[Coolify's Compose documentation](https://coolify.io/docs/services/configuration/docker-compose#removed-compose-services)
+describes saving Source Compose with the three entries omitted, retaining
+their component settings, and re-adding the same names to restore them.
+Its automatic marking of legacy removed rows is documented for v4.7.0 and
+later. The installed v4.4.7
+[update API](https://github.com/coollabsio/coolify/blob/v4.4.7/app/Http/Controllers/Api/ServicesController.php)
+can save and reparse Source Compose without requesting a deployment, and its
+[parser](https://github.com/coollabsio/coolify/blob/v4.4.7/bootstrap/helpers/parsers.php)
+looks up components by service and name. The documentation and source
+support a candidate configuration-only round trip. They do not prove the
+installed version preserves every subresource or that saving changes also
+reconciles Docker.
+
+Before any approved maintenance, export the exact Source and Deployable
+Compose and record component UUIDs, status exclusions, domains, storage and
+environment bindings, runtime IDs, and the public image digest. Prove on the
+installed version in an approved fixture that saving only the three-source
+entry omission retains those component UUIDs and bindings, and that restoring
+the exact saved Source Compose restores its generated definition. Keep
+delivery disabled during that rehearsal. Before a production release, also
+prove what happens to the exited containers and to traffic during rollback.
+The v4.4.7
+[service deploy action](https://github.com/coollabsio/coolify/blob/v4.4.7/app/Actions/Service/StartService.php)
+uses `--remove-orphans --force-recreate`. A Compose round trip cannot restore
+an orphan container's identity, and force recreation can interrupt the
+single pooler while the candidate public web still uses it. The exact runtime
+gate continues to reject extra containers. Treat these as separate maintenance
+and restoration checks before production approval.
+
 ### Scoped transactional template rehearsals
 
 Set `TRANSACTIONAL_TEST_SEND_SCOPED_ALLOWLIST` as a production runtime
@@ -486,10 +568,9 @@ disables automatic preparation and named cursors on the pooled path.
 Administrative migration commands take session advisory locks on the direct
 connection. Keep session-specific SQL out of pooled runtime code.
 
-The production monitor samples the shared instance every 15 seconds and
-emails Alexey and the dev mailbox when client utilization exceeds 80%.
-Run `python manage.py monitor_postgres_connections --once` inside the monitor
-container to print its live count without sending an alert.
+The connection monitor samples the shared instance in observation mode.
+Use `python manage.py monitor_postgres_connections --once` to print its live
+count. The production release workflow uses that command for every sample.
 
 For a live capacity proof, run `scripts/campaign_dev_load.py` through Django's
 shell with a fresh `RELAY_LOAD_RUN` label and `RELAY_LOAD_COUNT` (100–20000).

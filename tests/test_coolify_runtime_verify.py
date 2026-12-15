@@ -278,9 +278,11 @@ def test_workflows_run_shared_gate_and_snapshot_before_deploy():
         source = (root / ".github/workflows" / name).read_text()
         verifier = ".deploy-verifier/scripts" if name == "deploy-prod.yml" else "scripts"
         assert f"run: bash {verifier}/run_runtime_verify.sh" in source
-        assert source.index(f"bash {verifier}/run_runtime_verify.sh snapshot") < source.index('"PATCH",')
+        apply = "python .deploy-verifier/scripts/relay_prod_release.py" if name == "deploy-prod.yml" else '"PATCH",'
+        assert source.index(f"bash {verifier}/run_runtime_verify.sh snapshot") < source.index(apply)
         assert "def evaluate_coolify" not in source
-        assert 'output.write("EXPECTED_SERVICES="' in source
+        apply_source = (root / "scripts/relay_prod_release.py").read_text() if name == "deploy-prod.yml" else source
+        assert 'output.write("EXPECTED_SERVICES="' in apply_source
     result = subprocess.run([sys.executable, "-m", "scripts.coolify_verify", "bad-argument"],
                             cwd=root, capture_output=True, text=True)
     assert result.returncode == 1 and "Expected no arguments" in result.stderr
@@ -292,7 +294,9 @@ def test_promotion_uses_current_gate_while_preserving_historical_compose():
     checkouts = [step["with"] for step in source["jobs"]["promote"]["steps"]
                  if step.get("uses") == "actions/checkout@v5"]
     assert checkouts[0]["ref"] == "${{ needs.select.outputs.source_sha }}"
-    assert checkouts[1] == {"ref": "${{ github.sha }}", "path": ".deploy-verifier", "sparse-checkout": "scripts"}
+    assert checkouts[1]["ref"] == "${{ github.sha }}"
+    assert checkouts[1]["path"] == ".deploy-verifier"
+    assert checkouts[1]["sparse-checkout"].splitlines() == ["scripts", "deploy/coolify"]
 
 
 STALE = {"name": "provider-events-worker-4", "image": "ghcr.io/datatalksclub/relay:old",

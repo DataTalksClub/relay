@@ -24,6 +24,17 @@ on:
         default: ""
         type: string
 
+      dev_run_id:
+        description: Exact successful deploy-dev run on main (optional with an explicit image tag).
+        required: false
+        default: ""
+        type: string
+      expected_image_digest:
+        description: Recorded GHCR sha256 digest (required when rolling back across the topology change).
+        required: false
+        default: ""
+        type: string
+
 concurrency:
   group: relay-deploy
   cancel-in-progress: false
@@ -49,6 +60,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE_TAG_INPUT: ${{ inputs.image_tag }}
+          DEV_RUN_INPUT: ${{ inputs.dev_run_id }}
         run: |
           set -euo pipefail
           if [[ "${{ inputs.confirm_production }}" != "true" ]]; then
@@ -61,6 +73,18 @@ jobs:
           fi
           # Candidates: recent successful deploy-dev runs on main, newest first.
           runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy-dev.yml/runs?branch=main&status=success&per_page=20" --jq '[.workflow_runs[] | {id, head_sha}]')"
+          if [[ -n "$DEV_RUN_INPUT" ]]; then
+            [[ "$DEV_RUN_INPUT" =~ ^[0-9]+$ && -n "$IMAGE_TAG_INPUT" ]] || {
+              echo "dev_run_id requires a numeric run ID and explicit image_tag." >&2
+              exit 1
+            }
+            workflow_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy-dev.yml" --jq .id)"
+            runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$DEV_RUN_INPUT" |
+              jq -ec --argjson workflow "$workflow_id" '
+                select(.workflow_id == $workflow and .head_branch == "main" and .conclusion == "success")
+                | [{id, head_sha}]
+              ')"
+          fi
           if [[ -n "$IMAGE_TAG_INPUT" ]]; then
             if ! [[ "$IMAGE_TAG_INPUT" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{7}$ ]]; then
               echo "image_tag must be YYYYMMDD-HHMMSS-<7>, got: $IMAGE_TAG_INPUT" >&2
@@ -85,7 +109,10 @@ jobs:
             if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" -n dev-release -D .tmp/promotion/candidate >/dev/null 2>&1; then
               tag="$(jq -er '.image_tag' .tmp/promotion/candidate/dev-release.json)"
               sha="$(jq -er '.source_sha' .tmp/promotion/candidate/dev-release.json)"
-              if [[ "$sha" == "$head_sha" ]] && jq -e 'keys == ["dev_run_id","image_tag","source_sha"]' .tmp/promotion/candidate/dev-release.json >/dev/null; then
+              if [[ "$sha" == "$head_sha" && "$tag" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{7}$ &&
+                    "$tag" == *"-${sha:0:7}" ]] && jq -e --arg run "$run_id" '
+                      keys == ["dev_run_id","image_tag","source_sha"] and (.dev_run_id | tostring) == $run
+                    ' .tmp/promotion/candidate/dev-release.json >/dev/null; then
                 echo "$tag $sha $run_id" >> .tmp/promotion/tags.txt
               fi
             fi
@@ -103,9 +130,12 @@ jobs:
               exit 1
             fi
           fi
-          echo "image_tag=$(awk '{print $1}' <<< "$line")" >> "$GITHUB_OUTPUT"
-          echo "source_sha=$(awk '{print $2}' <<< "$line")" >> "$GITHUB_OUTPUT"
-          echo "dev_run_id=$(awk '{print $3}' <<< "$line")" >> "$GITHUB_OUTPUT"
+          read -r tag sha run_id <<< "$line"
+          {
+            echo "image_tag=$tag"
+            echo "source_sha=$sha"
+            echo "dev_run_id=$run_id"
+          } >> "$GITHUB_OUTPUT"
           echo "Promoting dev-proven release: $line"
 
   promote:
@@ -123,11 +153,13 @@ jobs:
 
       - uses: actions/checkout@v5
         with:
-          # Rollback compose stays source-pinned; verification uses this
-          # workflow's trusted code even when the old image predates the gate.
+          # App compose stays source-pinned. The trusted workflow knows the
+          # sidecar configuration allowed to survive an app rollback.
           ref: ${{ github.sha }}
           path: .deploy-verifier
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            deploy/coolify
 
       - uses: astral-sh/setup-uv@v7
 
@@ -152,6 +184,8 @@ jobs:
           COOLIFY_SERVICE_UUID: ${{ secrets.COOLIFY_RELAY_PROD_SERVICE_UUID }}
           IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           IMAGE_TAG: ${{ needs.select.outputs.image_tag }}
+          EXPECTED_IMAGE_DIGEST: ${{ inputs.expected_image_digest }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           bash .deploy-verifier/scripts/run_runtime_verify.sh snapshot
@@ -163,116 +197,7 @@ jobs:
             echo "Production promotion runs only from main." >&2
             exit 1
           fi
-          python3 -c "import yaml" 2>/dev/null || uv pip install --system --quiet pyyaml
-          python3 - <<'PY'
-          import base64, json, os, re, urllib.request
-          import yaml
-
-          base = os.environ["COOLIFY_URL"].rstrip("/")
-          token = os.environ["COOLIFY_TOKEN"]
-          uuid = os.environ["COOLIFY_SERVICE_UUID"]
-          image_ref = os.environ["IMAGE_REF"]
-          image_tag = os.environ["IMAGE_TAG"]
-          prefix = f"{image_ref}:"
-          template_path = "deploy/coolify/docker-compose.staging.yml"
-
-          def call(method, path, payload=None):
-              data = None if payload is None else json.dumps(payload).encode()
-              req = urllib.request.Request(
-                  f"{base}{path}",
-                  data=data,
-                  method=method,
-                  headers={
-                      "Authorization": f"Bearer {token}",
-                      "Accept": "application/json",
-                      "Content-Type": "application/json",
-                  },
-              )
-              with urllib.request.urlopen(req) as resp:
-                  body = resp.read()
-                  return resp.status, (json.loads(body) if body else {})
-
-          with open(template_path) as fh:
-              template_text = fh.read()
-          assert "__IMAGE_TAG__" in template_text, "compose template has no __IMAGE_TAG__ placeholder"
-          rendered = template_text.replace("__IMAGE_TAG__", image_tag)
-          assert "__IMAGE_TAG__" not in rendered
-          wanted = yaml.safe_load(rendered)
-          assert set(wanted) - {"services", "networks"} == set(), "unexpected compose keys"
-          assert wanted.get("networks", {}) in ({}, {"default": {}, "coolify": {"external": True}}), (
-              "unexpected compose network configuration"
-          )
-          for name, svc in wanted["services"].items():
-              assert svc.get("image", "").startswith(prefix), f"service {name} image not pinned to {prefix}*"
-              assert re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{7}", svc["image"][len(prefix):] or ""), (
-                  f"service {name} image tag is not exact YYYYMMDD-HHMMSS-<7>: {svc['image']}"
-              )
-
-          _st, svc = call("GET", f"/api/v1/services/{uuid}")
-          live = yaml.safe_load(svc["docker_compose_raw"])
-          live_services = live.get("services", {})
-          wanted_services = wanted["services"]
-          with open(os.environ["GITHUB_ENV"], "a") as output:
-              output.write("EXPECTED_SERVICES=" + json.dumps(sorted(wanted_services)) + "\n")
-
-          # Fail closed instead of clobbering human-managed routing: the live
-          # web service must match the template except for the image tag, and
-          # the live compose must not contain services the template doesn't.
-          live_web = dict(live_services.get("web", {}))
-          wanted_web = dict(wanted_services["web"])
-          assert live_web.get("image", "").startswith(prefix), "live web image is not a relay GHCR image; refusing to overwrite"
-          live_web.pop("image", None)
-          wanted_web.pop("image", None)
-          # Allow the database routing change in either direction during promotion/rollback.
-          # Compare every existing web key after removing these exact, known overrides.
-          for web in (live_web, wanted_web):
-              if web.get("networks") == ["default", "coolify"]:
-                  web.pop("networks")
-              env = dict(web.get("environment", {}))
-              if env.get("RELAY_PGBOUNCER_HOST") == "relay-pgbouncer-prod" and env.get(
-                  "RELAY_PGBOUNCER_DATABASE"
-              ) == "relay_web":
-                  env.pop("RELAY_PGBOUNCER_HOST")
-                  env.pop("RELAY_PGBOUNCER_DATABASE")
-                  web["environment"] = env
-              if web.get("depends_on") == {"relay-pgbouncer-prod": {"condition": "service_healthy"}}:
-                  web.pop("depends_on")
-          assert live_web == wanted_web, (
-              "live web service differs from the template (domains/labels managed outside git?). "
-              "Refusing to overwrite; reconcile Coolify UI state with deploy/coolify/docker-compose.staging.yml first."
-          )
-          unknown = sorted(set(live_services) - set(wanted_services))
-          assert not unknown, f"live compose has services not in the template {unknown}; refusing to overwrite"
-          added = sorted(set(wanted_services) - set(live_services))
-          print(f"compose guard OK; services to add on Coolify: {added or ['(none)']}")
-
-          # The production HTTP route serves a separate rolling app. Its
-          # shared Coolify network resolves the pooler's scoped container name.
-          if "relay-pgbouncer-prod" in wanted_services:
-              public_app = "/api/v1/applications/oascx5kjeimc0ivpttag9z3q"
-              _st, app = call("GET", public_app)
-              assert app.get("docker_registry_image_name") == image_ref, "unexpected public Relay app image"
-              call("PATCH", f"{public_app}/envs/bulk", {"data": [
-                  {
-                      "key": key, "value": value, "is_preview": False,
-                      "is_runtime": True, "is_buildtime": False,
-                  }
-                  for key, value in {
-                      "RELAY_PGBOUNCER_HOST": f"relay-pgbouncer-prod-{uuid}",
-                      "RELAY_PGBOUNCER_DATABASE": "relay_web",
-                  }.items()
-              ]})
-              print("Configured the production public web app to use the web pool")
-
-          call(
-              "PATCH",
-              f"/api/v1/services/{uuid}",
-              {"docker_compose_raw": base64.b64encode(rendered.encode()).decode()},
-          )
-          _st, out = call("POST", f"/api/v1/deploy?uuid={uuid}&force=true")
-          print(json.dumps(out))
-          print(f"Promoted dev-proven {prefix}{image_tag} to prod {uuid}")
-          PY
+          uv run --no-project --with pyyaml python .deploy-verifier/scripts/relay_prod_release.py
 
       - name: Verify Coolify status and PROD web health
         env:

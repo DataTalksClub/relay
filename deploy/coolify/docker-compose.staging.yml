@@ -62,13 +62,15 @@ services:
     networks: [default, coolify]
     cpus: "0.1"
     mem_limit: 256m
-    entrypoint: ["python", "/app/manage.py"]
-    command: ["monitor_postgres_connections"]
+    # Observe without delivery. --once exits before the notification path.
+    entrypoint: ["/bin/sh"]
+    command:
+      - "-c"
+      - >-
+        trap "exit 0" TERM INT; while true; do
+        python /app/manage.py monitor_postgres_connections --once; sleep 15 & wait $$!; done
     environment:
       DATABASE_URL: ${DATABASE_URL}
-      RELAY_TRANSACTIONAL_MONITOR_MSMTP_CONFIG: /run/relay-ops-msmtprc
-    volumes:
-      - /etc/msmtprc:/run/relay-ops-msmtprc:ro
 
   web:
     image: ghcr.io/datatalksclub/relay:__IMAGE_TAG__
