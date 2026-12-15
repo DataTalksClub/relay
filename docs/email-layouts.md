@@ -30,6 +30,17 @@ also renders its own skeleton through `newsletter_layout.py`), `maven` and
 the organisation fallback in `ensure_default_layouts()`. Other brands are not
 touched.
 
+### Wordmarks
+
+The header loads the official `logo_main@3x.png` and swaps in
+`logo_white@3x.png` under the dark preference. Both are the unmodified brand
+files committed under `mailing/email_layouts/brand/`, served from this public
+repository at the commit that added them (`DTC_WORDMARK_COMMIT`). The
+`datatalks.club` copies cannot be linked from an email: the site answers with
+`Cross-Origin-Resource-Policy: same-origin`, which a browser-based mail client
+honours on a directly loaded image. To move them, add a commit, point the two
+URLs in the layout and in the constants at it, and run the tests.
+
 ### Rolling out
 
 `ensure_default_layouts()` (run by `db_preflight` on every deploy) brings the
@@ -54,6 +65,11 @@ clients' rows may change.
   change.
 - `dtc-courses/cli-message-html`, `cli-message` and `academy-email` are
   passthroughs; the caller supplies the whole page.
+- The website's button markup changed from black to the design's blue in
+  website commit `6d385f990`. Until the website deploy republishes every
+  purpose, buttons still stored black are recoloured by a transitional rule in
+  the layout (`td[bgcolor="#0a0a0a"]`); remove it once no published version
+  carries that markup.
 - Dark mode follows `prefers-color-scheme` with the white wordmark swapped in
   through `<picture>`. Clients that invert colours but skip both (Gmail apps)
   show the light wordmark on a dark card; Outlook.com keeps a light chip

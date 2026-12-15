@@ -7,6 +7,7 @@ same clients do too, and nothing else moves -- not the Weekly, not the ops
 alerters, not any other brand.
 """
 
+import hashlib
 import inspect
 import re
 from pathlib import Path
@@ -20,6 +21,9 @@ from mailing.services.email_layouts import (
     DTC_COMMON_LAYOUT_HTML,
     DTC_COMMON_LAYOUT_PATH,
     DTC_LEGACY_LAYOUT_CLIENTS,
+    DTC_LOGO_MAIN_URL,
+    DTC_LOGO_WHITE_URL,
+    DTC_WORDMARK_COMMIT,
     MissingEmailLayout,
     default_layouts,
     ensure_default_layouts,
@@ -29,6 +33,10 @@ from mailing.services.email_layouts import (
 from mailing.services.transactional_versions import draft_render_source, render_source_message_fields
 
 LAYOUT_DIR = Path(__file__).resolve().parents[1] / "email_layouts"
+WORDMARKS = {
+    "logo_main@3x.png": "27db07491c57114291ac9c7e97052b082537f1b091a3b4551f224dca3ad7c7d4",
+    "logo_white@3x.png": "3ef88a52f33e4625e8009bb756b7fc930a31bc520d2ac70a4d8bdbc09aefed21",
+}
 WEEKLY_CLIENT = "dtc-newsletter"  # the Weekly's own Relay client
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -68,14 +76,31 @@ def make_template(client, key, **fields):
 def test_one_file_is_the_single_source_for_every_common_client():
     assert DTC_COMMON_LAYOUT_PATH.name == "dtc_common.html"
     assert DTC_COMMON_LAYOUT_HTML == DTC_COMMON_LAYOUT_PATH.read_text(encoding="utf-8").strip()
-    assert sorted(path.name for path in LAYOUT_DIR.iterdir()) == ["dtc_common.html"]
+    assert [path.name for path in LAYOUT_DIR.glob("*.html")] == ["dtc_common.html"]
     specs = default_layouts()
     for slug in DTC_COMMON_LAYOUT_CLIENTS:
         assert specs[slug]["layout_html"] == DTC_COMMON_LAYOUT_HTML
         assert specs[slug]["brand_name"] == "DataTalks.Club"
-        assert specs[slug]["logo_url"] == "https://datatalks.club/docs/assets/images/brand-assets/png/logo_main@3x.png"
+        assert specs[slug]["logo_url"] == DTC_LOGO_MAIN_URL
     assert specs["dtc-website"]["website_url"] == "https://datatalks.club"
     assert specs["dtc-courses"]["website_url"] == "https://courses.datatalks.club"
+
+
+def test_wordmarks_are_the_official_files_served_cross_origin():
+    """Unmodified brand PNGs, loaded from this public repository at a pinned commit.
+
+    datatalks.club answers with Cross-Origin-Resource-Policy: same-origin, which
+    a browser-based mail client honours, so its URLs cannot go into an email.
+    """
+    brand = LAYOUT_DIR / "brand"
+    assert sorted(path.name for path in brand.glob("*.png")) == sorted(WORDMARKS)
+    for name, digest in WORDMARKS.items():
+        assert hashlib.sha256((brand / name).read_bytes()).hexdigest() == digest
+    prefix = f"https://raw.githubusercontent.com/DataTalksClub/relay/{DTC_WORDMARK_COMMIT}/mailing/email_layouts/brand/"
+    assert DTC_LOGO_MAIN_URL == prefix + "logo_main@3x.png"
+    assert DTC_LOGO_WHITE_URL == prefix + "logo_white@3x.png"
+    assert DTC_LOGO_MAIN_URL in DTC_COMMON_LAYOUT_HTML and DTC_LOGO_WHITE_URL in DTC_COMMON_LAYOUT_HTML
+    assert "datatalks.club/docs" not in DTC_COMMON_LAYOUT_HTML
 
 
 def test_common_layout_carries_the_approved_design_tokens():
@@ -93,14 +118,23 @@ def test_common_layout_carries_the_approved_design_tokens():
     assert "padding:20px 32px" in html and "padding-left: 20px !important" in html
     # Official wordmarks: main as the image, white swapped in for dark, readable alt text.
     assert "logo_main@3x.png" in html and "logo_white@3x.png" in html
+    # The page around the card follows the dark preference too (tall screens).
+    assert "html, body, .page-t, .page { background-color: #0d1117 !important; }" in html
+    assert 'class="page-t"' in html
+    # A button still stored black in an already-published template version.
+    assert 'td[bgcolor="#0a0a0a"] a { background-color: #315f8f !important; color: #ffffff !important; }' in html
+    assert 'td[bgcolor="#0a0a0a"] a { background-color: #58a6ff !important; color: #0d1117 !important; }' in html
     assert 'alt="DataTalks.Club" width="144"' in html
     assert "{{ body_html" in html
     for key in ("footer_note", "verify_email_url", "unsubscribe_url", "{{ brand_name }}"):
         assert key in html
     # Left aligned, no centered shell, no ported pre-Relay markers, no Relay.
     assert 'align="center"' not in html.split('class="card"', 1)[1]
-    for old in ("#0a0a0a", "#4f6f13", "#666666", "#595959", "Relay"):
+    for old in ("#4f6f13", "#666666", "#595959", "Relay"):
         assert old not in html
+    # The old black survives only as a selector that recolours legacy buttons.
+    for painted in ("background-color:#0a0a0a", "background-color: #0a0a0a", '<td bgcolor="#0a0a0a"'):
+        assert painted not in html
 
 
 def test_common_layout_uses_only_the_keys_every_deployed_render_provides():
@@ -173,7 +207,7 @@ def test_markdown_mail_renders_in_the_common_design_for_each_listed_client(org):
         assert "logo_main@3x.png" in fields["html_body"]
         assert 'max-width:600px' in fields["html_body"]
         assert '<h1>Giving AI agents reliable access to the web starts soon</h1>' in fields["html_body"]
-        assert "#0a0a0a" not in fields["html_body"]
+        assert "background-color:#0a0a0a" not in fields["html_body"]
         assert "Relay" not in fields["html_body"]
 
 
