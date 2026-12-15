@@ -1,4 +1,5 @@
 import pytest
+from django.contrib.auth import get_user_model
 from django.test import override_settings
 from django.urls import reverse
 
@@ -13,6 +14,7 @@ from mailing.models import (
     TransactionalMessage,
 )
 from mailing.queue_contracts import validate_transactional_email_message
+from mailing.services.admin_auth import create_admin_api_key
 from mailing.services.auth import create_client_api_key
 from mailing.services.email_layouts import default_layouts
 
@@ -544,6 +546,70 @@ def test_test_send_requires_email(client, api_client_record, markdown_template):
     )
     assert response.status_code == 400
     assert response.json()["error"]["fields"] == {"email": "required"}
+
+
+@override_settings(TRANSACTIONAL_TEST_SEND_ALLOWLIST=[])
+def test_scoped_test_send_is_operator_only_and_enqueues_once(
+    client, api_client_record, markdown_template, settings, monkeypatch,
+):
+    enqueued = []
+    monkeypatch.setattr("mailing.services.transactional.enqueue_transactional_email", enqueued.append)
+    user = get_user_model().objects.create_user("test-operator", is_staff=True)
+    _, operator_key = create_admin_api_key(user=user, name="Template tests")
+    other_client = Client.objects.create(organization=api_client_record.organization, name="Other", slug="other")
+    EmailTemplate.objects.create(client=other_client, key=markdown_template.key, name="Other event")
+    EmailTemplate.objects.create(client=api_client_record, key="another-event", name="Another event")
+    assert publish_template(client, markdown_template.key).status_code == 201
+
+    settings.TRANSACTIONAL_TEST_SEND_SCOPED_ALLOWLIST = {
+        str(api_client_record.pk): {
+            "email": " Staff@Example.com ",
+            "template_key": markdown_template.key,
+            "template_version": 1,
+            "grant_id": "e807e383-7f6f-4e31-b68b-94aef3bca0cf",
+        },
+    }
+    payload = {"email": "staff@example.com", "template_version": 1, "context": CONTEXT}
+
+    def operator_post(client_id, *, template_key=markdown_template.key, **overrides):
+        return client.post(
+            reverse("admin_api:scoped_api_transactional_template_test_send", args=[client_id, template_key]),
+            payload | overrides,
+            content_type="application/json",
+            **auth_headers(operator_key),
+        )
+
+    client_response = api(
+        client, "api_transactional_template_test_send", payload=payload, template_key=markdown_template.key,
+    )
+    assert client_response.status_code == 403
+    for response, error in (
+        (operator_post(other_client.pk), {"test_send": "allowlist_not_configured"}),
+        (operator_post(api_client_record.pk, email="outside@example.com"), {"email": "not_in_test_send_allowlist"}),
+        (operator_post(api_client_record.pk, template_version=None), {"test_send": "template_version_not_allowlisted"}),
+        (operator_post(api_client_record.pk, template_version=True), {"test_send": "template_version_not_allowlisted"}),
+        (operator_post(api_client_record.pk, template_version=2), {"test_send": "template_version_not_allowlisted"}),
+        (operator_post(api_client_record.pk, template_key="another-event"), {"test_send": "template_version_not_allowlisted"}),
+    ):
+        assert response.status_code == 403
+        assert response.json()["error"]["fields"] == error
+
+    probe = operator_post(api_client_record.pk, context=[])
+    assert probe.status_code == 400
+    assert probe.json()["error"]["fields"] == {"context": "must_be_object"}
+    assert not TransactionalMessage.objects.exists()
+    assert not Contact.objects.exists()
+    assert enqueued == []
+
+    first = operator_post(api_client_record.pk)
+    repeat = operator_post(api_client_record.pk)
+    assert first.status_code == repeat.status_code == 202
+    assert first.json()["enqueued"] is True
+    assert repeat.json()["idempotent_replay"] is True
+    assert repeat.json()["enqueued"] is False
+    assert first.json()["message"]["id"] == repeat.json()["message"]["id"]
+    assert TransactionalMessage.objects.get().email == "staff@example.com"
+    assert len(enqueued) == 1
 
 
 def test_template_endpoints_require_authentication(client, api_client_record, markdown_template):

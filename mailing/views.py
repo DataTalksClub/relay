@@ -2546,6 +2546,7 @@ def api_transactional_template_test_send(request, template_key):
             template_key,
             json_request_body(request),
             client,
+            operator=getattr(request, "_admin_api_client", None) is not None,
         )
     except ApiValidationError as exc:
         return validation_error_response(exc)

@@ -131,6 +131,22 @@ The retired `Deploy Relay Development` SSM/health-poll workflow
 deploy-dev.yml. The Coolify workflows verify their own entry point after
 each deploy.
 
+### Scoped transactional template rehearsals
+
+Set `TRANSACTIONAL_TEST_SEND_SCOPED_ALLOWLIST` as a production runtime
+environment variable on the public Coolify rolling web application before
+promoting the release. It defaults to an empty object. Scope grants by the
+client's numeric ID, with one published template version and mailbox per grant.
+
+```json
+{"42":{"email":"staff@example.com","template_key":"event-registration","template_version":2,"grant_id":"7d8406dd-70cc-4fb9-93c0-7eea8c315850"}}
+```
+
+Keep the grant UUID fixed for the same rehearsal so a retry can reuse the
+existing message receipt. Remove the runtime grant after the rehearsal. See
+[Test Send a Template](api.md#test-send-a-template) for the operator route and
+the no-delivery validation request.
+
 ### Retired AWS EC2/SSM development path (record)
 
 Until 2026-10-22 the host below served development. It is kept

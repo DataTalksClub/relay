@@ -709,7 +709,9 @@ POST /api/transactional/templates/{template_key}/test-send
 }
 ```
 
-Sends one message through the normal transactional pipeline to the given address, with `"test_send": true` in the message metadata. The recipient must belong to the `TRANSACTIONAL_TEST_SEND_ALLOWLIST` deployment setting; an empty allowlist disables the endpoint entirely (`403 test_send: allowlist_not_configured`), and addresses outside the allowlist are rejected with `403 email: not_in_test_send_allowlist`. Required context is validated like a normal send.
+Sends one message through the normal transactional pipeline to the given address, with `"test_send": true` in the message metadata. Relay checks the recipient against the `TRANSACTIONAL_TEST_SEND_ALLOWLIST` deployment setting. The authenticated operator route at `POST /api/admin/clients/{client_id}/transactional/templates/{template_key}/test-send` can also use a scoped grant configured in `TRANSACTIONAL_TEST_SEND_SCOPED_ALLOWLIST`. Each grant names a client, one mailbox, a template key, an explicit published version, and a UUID. Repeating a send through the grant returns the original message ID without enqueuing a second message.
+
+A missing applicable allowlist returns `403 test_send: allowlist_not_configured`. An unlisted mailbox returns `403 email: not_in_test_send_allowlist`, and a scoped grant used with the wrong template or version returns `403 test_send: template_version_not_allowlisted`. Required context is validated like a normal send. To check a grant without writing a message, send the specified mailbox and version with `"context": []`. A response of `400 context: must_be_object` shows the grant accepted the tuple and validation stopped before the send.
 
 ### Send Transactional Email
 

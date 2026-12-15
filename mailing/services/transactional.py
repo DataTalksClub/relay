@@ -1,10 +1,10 @@
 from dataclasses import dataclass
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from mailing.enqueue import enqueue_transactional_email, enqueue_transactional_email_batch
 from mailing.models import (
@@ -1011,13 +1011,35 @@ def preview_transactional_template_for_client(template_key, data, authenticated_
     )
 
 
-def test_send_transactional_template_for_client(template_key, data, authenticated_client):
-    """Send one version (or the draft) to an allowlisted staff address.
+def scoped_test_send_grant(client_id):
+    grants = settings.TRANSACTIONAL_TEST_SEND_SCOPED_ALLOWLIST
+    grant = grants.get(str(client_id)) if isinstance(grants, dict) else None
+    if not isinstance(grant, dict):
+        return None
 
-    The allowlist is the guard that keeps test sends off arbitrary recipients;
-    the send itself is a normal durable transactional send (contact, message,
-    events, queue payload). An empty allowlist disables test sends entirely.
-    """
+    email = grant.get("email")
+    template_key = grant.get("template_key")
+    version = grant.get("template_version")
+    grant_id = grant.get("grant_id")
+    if (
+        not isinstance(email, str)
+        or not isinstance(template_key, str)
+        or not template_key
+        or type(version) is not int
+        or version < 1
+        or not isinstance(grant_id, str)
+    ):
+        return None
+    try:
+        validate_email(email.strip())
+        grant_id = UUID(grant_id)
+    except (ValidationError, ValueError):
+        return None
+    return normalize_email(email), template_key, version, f"test-send:grant:{grant_id}"
+
+
+def test_send_transactional_template_for_client(template_key, data, authenticated_client, *, operator=False):
+    """Send one version (or the draft) to an allowlisted staff address."""
     template = get_transactional_template(authenticated_client, template_key)
 
     email = data.get("email")
@@ -1026,10 +1048,20 @@ def test_send_transactional_template_for_client(template_key, data, authenticate
     email = normalize_email(email.strip())
 
     allowlist = {normalize_email(item) for item in settings.TRANSACTIONAL_TEST_SEND_ALLOWLIST}
-    if not allowlist:
+    grant = scoped_test_send_grant(authenticated_client.pk) if operator else None
+    scoped = email not in allowlist
+    version = data.get("template_version")
+    idempotency_key = f"test-send:{uuid4()}"
+    if not allowlist and grant is None:
         raise ApiValidationError({"test_send": "allowlist_not_configured"}, status_code=403)
-    if email not in allowlist:
-        raise ApiValidationError({"email": "not_in_test_send_allowlist"}, status_code=403)
+    if scoped:
+        if grant is None:
+            raise ApiValidationError({"email": "not_in_test_send_allowlist"}, status_code=403)
+        allowed_email, allowed_template, allowed_version, idempotency_key = grant
+        if email != allowed_email:
+            raise ApiValidationError({"email": "not_in_test_send_allowlist"}, status_code=403)
+        if template.key != allowed_template or type(version) is not int or version != allowed_version:
+            raise ApiValidationError({"test_send": "template_version_not_allowlisted"}, status_code=403)
 
     context = data.get("context", {})
     if context in (None, ""):
@@ -1037,17 +1069,25 @@ def test_send_transactional_template_for_client(template_key, data, authenticate
     if not isinstance(context, dict):
         raise ApiValidationError({"context": "must_be_object"})
 
-    result = send_transactional_email_for_client(
-        {
-            "email": email,
-            "template_key": template.key,
-            "template_version": data.get("template_version"),
-            "idempotency_key": f"test-send:{uuid4()}",
-            "context": context,
-            "metadata": {"test_send": True},
-        },
-        authenticated_client,
-    )
+    payload = {
+        "email": email,
+        "template_key": template.key,
+        "template_version": version,
+        "idempotency_key": idempotency_key,
+        "context": context,
+        "metadata": {"test_send": True},
+    }
+    try:
+        result = send_transactional_email_for_client(payload, authenticated_client)
+    except IntegrityError:
+        # Concurrent requests can both miss the initial lookup. The message
+        # uniqueness constraint allows just one insert and enqueue.
+        if not scoped:
+            raise
+        existing = find_existing_message(authenticated_client, idempotency_key)
+        if existing is None:
+            raise
+        result = response_payload(TransactionalSendResult(existing, idempotent_replay=True, enqueued=False))
     return result | {"test_recipient": email}
 
 

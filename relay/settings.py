@@ -712,6 +712,12 @@ SES_WEBHOOKS_CERT_CACHE_TTL_SECONDS = float_env("SES_WEBHOOKS_CERT_CACHE_TTL_SEC
 # Transactional template test sends go only to these addresses (R1.3).
 # Empty disables test-send entirely.
 TRANSACTIONAL_TEST_SEND_ALLOWLIST = csv_env("TRANSACTIONAL_TEST_SEND_ALLOWLIST", "", allow_empty=True)
+try:
+    TRANSACTIONAL_TEST_SEND_SCOPED_ALLOWLIST = json.loads(
+        os.environ.get("TRANSACTIONAL_TEST_SEND_SCOPED_ALLOWLIST") or "{}"
+    )
+except ValueError:
+    TRANSACTIONAL_TEST_SEND_SCOPED_ALLOWLIST = {}
 
 # Site host treated as internal by the markdown external-link rewriter
 # (ported from the AISL email pipeline). Branding lives in per-client
