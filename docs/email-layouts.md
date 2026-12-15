@@ -73,6 +73,10 @@ python manage.py set_email_layout --client dtc-website \
 Record the `layout_html` hash of every row before and after; only the listed
 clients' rows may change.
 
+A deploy does the same in reverse: `db_preflight` re-syncs the rows to the
+image's layout file. Promote only an image built from a commit that carries
+the published layout, or the rows go back to what that image has.
+
 ### Known gaps
 
 - `dtc-courses/application-approved` and `application-rejected` carry their own

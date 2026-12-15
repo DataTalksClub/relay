@@ -131,6 +131,22 @@ The retired `Deploy Relay Development` SSM/health-poll workflow
 deploy-dev.yml. The Coolify workflows verify their own entry point after
 each deploy.
 
+### Layout rows published ahead of an image
+
+`db_preflight` runs `ensure_default_layouts()` on every deploy, which brings
+the `EmailLayout` rows of `dtc-website`, `talk-leads`, `dtc-courses` and
+`dtc-academy` in step with the image's copy of
+`mailing/email_layouts/dtc_common.html`. On 2026-12-15 the backed wordmark
+(Hub intake da7e6981) was published to those rows with `set_email_layout`
+while production still ran `20261214-101131-59a2c04`. Promoting a dev-proven
+digest built from a commit before `d7c0d103` (from `d4fbf22` up to `5c74699`)
+would put the transparent wordmark back on the live rows. The first digest
+that carries the published layout is `20261215-165611-d7c0d10`
+([run 49594446972](https://github.com/DataTalksClub/relay/actions/runs/49594446972));
+promote that one or a later one. If an older digest does go out, publish the
+layout again as described in
+[email-layouts.md](email-layouts.md#rolling-out).
+
 ### PgBouncer rollout and application rollback
 
 The normal production workflow checks out the selected release's Compose
