@@ -1,0 +1,305 @@
+"""Approved common DataTalks.Club design (Hub intake 30ddc8fa).
+
+One maintained layout source for every non-Weekly DataTalks.Club website
+communication, adopted through an explicit client allowlist: Markdown mail
+renders inside it through the client's layout row, HTML page fragments of the
+same clients do too, and nothing else moves -- not the Weekly, not the ops
+alerters, not any other brand.
+"""
+
+import inspect
+import re
+from pathlib import Path
+
+import pytest
+
+from mailing.models import Client, EmailLayout, EmailTemplate, Organization
+from mailing.services import newsletter_layout
+from mailing.services.email_layouts import (
+    DTC_COMMON_LAYOUT_CLIENTS,
+    DTC_COMMON_LAYOUT_HTML,
+    DTC_COMMON_LAYOUT_PATH,
+    DTC_LEGACY_LAYOUT_CLIENTS,
+    MissingEmailLayout,
+    default_layouts,
+    ensure_default_layouts,
+    html_fragment_uses_layout,
+    render_with_layout,
+)
+from mailing.services.transactional_versions import draft_render_source, render_source_message_fields
+
+LAYOUT_DIR = Path(__file__).resolve().parents[1] / "email_layouts"
+WEEKLY_CLIENT = "dtc-newsletter"  # the Weekly's own Relay client
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+
+@pytest.fixture
+def org():
+    return Organization.objects.create(name="DataTalks.Club", slug="datatalksclub")
+
+
+def make_client(org, slug, name="DataTalks.Club"):
+    return Client.objects.create(
+        organization=org,
+        name=name,
+        slug=slug,
+        default_sender_id="hello",
+        sender_emails=[{"id": "hello", "email": f"hello@{slug}.example.com"}],
+    )
+
+
+def install_layout(client, slug):
+    spec = default_layouts()[slug]
+    return EmailLayout.objects.create(
+        client=client,
+        sender_id="",
+        brand_name=spec["brand_name"],
+        website_url=spec["website_url"],
+        logo_url=spec["logo_url"],
+        layout_html=spec["layout_html"],
+    )
+
+
+def make_template(client, key, **fields):
+    return EmailTemplate.objects.create(client=client, key=key, name=key, subject="Subj {{ name }}", **fields)
+
+
+def test_one_file_is_the_single_source_for_every_common_client():
+    assert DTC_COMMON_LAYOUT_PATH.name == "dtc_common.html"
+    assert DTC_COMMON_LAYOUT_HTML == DTC_COMMON_LAYOUT_PATH.read_text(encoding="utf-8").strip()
+    assert sorted(path.name for path in LAYOUT_DIR.iterdir()) == ["dtc_common.html"]
+    specs = default_layouts()
+    for slug in DTC_COMMON_LAYOUT_CLIENTS:
+        assert specs[slug]["layout_html"] == DTC_COMMON_LAYOUT_HTML
+        assert specs[slug]["brand_name"] == "DataTalks.Club"
+        assert specs[slug]["logo_url"] == "https://datatalks.club/docs/assets/images/brand-assets/png/logo_main@3x.png"
+    assert specs["dtc-website"]["website_url"] == "https://datatalks.club"
+    assert specs["dtc-courses"]["website_url"] == "https://courses.datatalks.club"
+
+
+def test_common_layout_carries_the_approved_design_tokens():
+    html = DTC_COMMON_LAYOUT_HTML
+    # Light baseline (inline) and dark preference.
+    for token in ("#f6f8fa", "#d0d7de", "#24292f", "#0f172a", "#315f8f", "#ffffff"):
+        assert token in html
+    for token in ("#0d1117", "#161b22", "#30363d", "#e6edf3", "#f0f6fc", "#58a6ff"):
+        assert token in html
+    assert "prefers-color-scheme: dark" in html
+    assert "max-width:600px" in html
+    assert "font-size:16px" in html and "font-family:Arial" in html
+    assert ".bd h1 { font-size: 22px;" in html
+    # Desktop 32px inset, 20px on mobile.
+    assert "padding:20px 32px" in html and "padding-left: 20px !important" in html
+    # Official wordmarks: main as the image, white swapped in for dark, readable alt text.
+    assert "logo_main@3x.png" in html and "logo_white@3x.png" in html
+    assert 'alt="DataTalks.Club" width="144"' in html
+    assert "{{ body_html" in html
+    for key in ("footer_note", "verify_email_url", "unsubscribe_url", "{{ brand_name }}"):
+        assert key in html
+    # Left aligned, no centered shell, no ported pre-Relay markers, no Relay.
+    assert 'align="center"' not in html.split('class="card"', 1)[1]
+    for old in ("#0a0a0a", "#4f6f13", "#666666", "#595959", "Relay"):
+        assert old not in html
+
+
+def test_common_layout_uses_only_the_keys_every_deployed_render_provides():
+    """The stored row renders the same on any image: no new context key is needed."""
+    used = set(re.findall(r"{{\s*([a-z_]+)", DTC_COMMON_LAYOUT_HTML))
+    provided = {
+        "subject",
+        "body_html",
+        "brand_name",
+        "brand_website_url",
+        "brand_logo_url",
+        "footer_note",
+        "verify_email_url",
+        "unsubscribe_url",
+    }
+    assert used <= provided
+    assert used >= {"subject", "body_html", "brand_name", "brand_logo_url"}
+
+
+def test_scope_is_an_explicit_allowlist_not_the_organisation(org):
+    """Weekly client, ops alerters and unknown slugs keep the design they have."""
+    slugs = (*DTC_COMMON_LAYOUT_CLIENTS, *DTC_LEGACY_LAYOUT_CLIENTS, "dtc-unknown-future", "hetzner-maintenance")
+    clients = {slug: make_client(org, slug) for slug in slugs}
+    specs = default_layouts()
+    for slug in DTC_COMMON_LAYOUT_CLIENTS:
+        assert specs[slug]["layout_html"] == DTC_COMMON_LAYOUT_HTML
+    for slug in DTC_LEGACY_LAYOUT_CLIENTS:
+        # The ported pre-Relay site design, exactly as before this change.
+        assert specs[slug]["layout_html"] == specs["dtc-newsletter"]["layout_html"]
+        assert "#0a0a0a" in specs[slug]["layout_html"] and "#4f6f13" in specs[slug]["layout_html"]
+    assert "dtc-unknown-future" not in specs
+    ensure_default_layouts()
+    for slug in DTC_COMMON_LAYOUT_CLIENTS:
+        row = EmailLayout.objects.get(client=clients[slug], sender_id="")
+        assert row.layout_html == DTC_COMMON_LAYOUT_HTML
+    for slug in (*DTC_LEGACY_LAYOUT_CLIENTS, "dtc-unknown-future"):
+        row = EmailLayout.objects.get(client=clients[slug], sender_id="")
+        assert row.layout_html == specs["dtc-newsletter"]["layout_html"]
+        assert row.layout_html != DTC_COMMON_LAYOUT_HTML
+    ops = EmailLayout.objects.get(client=clients["hetzner-maintenance"], sender_id="")
+    assert ops.brand_name == "DataTalks.Club Ops" and "Ops" in ops.layout_html
+    # Another organisation's client with a DTC-looking slug... is matched by slug
+    # on purpose (DEV and prod slugs differ); a non-DTC slug in another org is untouched.
+    other_org = Organization.objects.create(name="Other", slug="other-org")
+    stranger = make_client(other_org, "some-other-product", "Other")
+    ensure_default_layouts()
+    assert not EmailLayout.objects.filter(client=stranger).exists()
+
+
+def test_other_brands_keep_their_own_layouts(org):
+    specs = default_layouts()
+    for slug, marker in (("aisl-website", "AI Shipping Labs"), ("aisl", "AI Shipping Labs"), ("agent-git-lab", "Agent Git Lab"), ("pocketshell", "PocketShell")):
+        html = specs[slug]["layout_html"]
+        assert marker in html
+        assert "logo_main@3x.png" not in html and DTC_COMMON_LAYOUT_HTML != html
+
+
+def test_markdown_mail_renders_in_the_common_design_for_each_listed_client(org):
+    for slug in DTC_COMMON_LAYOUT_CLIENTS:
+        client = make_client(org, slug)
+        install_layout(client, slug)
+        template = make_template(
+            client,
+            "event-reminder",
+            markdown_body="# {{ name }} starts soon\n\nWhen: tomorrow\n\n[Event page](https://x.example/e)",
+        )
+        fields = render_source_message_fields(
+            draft_render_source(template), {"name": "Giving AI agents reliable access to the web"}, sender_id="hello"
+        )
+        assert "logo_main@3x.png" in fields["html_body"]
+        assert 'max-width:600px' in fields["html_body"]
+        assert '<h1>Giving AI agents reliable access to the web starts soon</h1>' in fields["html_body"]
+        assert "#0a0a0a" not in fields["html_body"]
+        assert "Relay" not in fields["html_body"]
+
+
+@pytest.mark.parametrize(
+    ("slug", "wrapped"),
+    [
+        ("dtc-courses", True),
+        ("dtc-academy", True),
+        ("aisl-website", False),  # another brand: HTML never gets a shell
+        ("dtc-newsletter", False),  # the Weekly's client
+        ("contabo-monitors", False),
+    ],
+)
+def test_html_fragment_wraps_only_for_listed_clients(org, slug, wrapped):
+    client = make_client(org, slug, "X")
+    install_layout(client, "dtc-website" if wrapped else "aisl-website")
+    template = make_template(
+        client,
+        "deadline-reminder",
+        html_body='<p>Hi {{ name }}, the deadline is near.</p><p><a href="{{ url }}">Open</a></p>',
+        text_body="Hi {{ name }}, the deadline is near.\nOpen: {{ url }}",
+    )
+    fields = render_source_message_fields(draft_render_source(template), {"name": "Ada", "url": "https://x.example/"})
+    body = '<p>Hi Ada, the deadline is near.</p><p><a href="https://x.example/">Open</a></p>'
+    if wrapped:
+        assert body in fields["html_body"] and "logo_main@3x.png" in fields["html_body"]
+    else:
+        assert fields["html_body"] == body
+    # The plaintext part never changes.
+    assert fields["text_body"] == "Hi Ada, the deadline is near.\nOpen: https://x.example/"
+
+
+@pytest.mark.parametrize(
+    "html_body",
+    [
+        "<!DOCTYPE html><html><body><p>{{ name }}</p></body></html>",  # full document
+        "<p>{{ name }}</p></body>",  # anything carrying a document body tag
+        "{{ html_body|safe }}",  # passthrough: the caller sends whole pages
+        "  {% if x %}{{ body|safe }}{% endif %}\n",  # passthrough with template logic
+        '<table role="presentation" width="100%" cellpadding="0"><tr><td style="background:#f4f4f4">'
+        "<p>{{ name }}</p></td></tr></table>",  # its own page shell
+    ],
+)
+def test_self_contained_html_is_never_wrapped(org, html_body):
+    client = make_client(org, "dtc-courses")
+    install_layout(client, "dtc-courses")
+    assert html_fragment_uses_layout(client, html_body) is False
+    template = make_template(client, "passthrough", html_body=html_body, text_body="{{ name }}")
+    context = {"name": "Ada", "html_body": "<p>whole page</p>", "body": "<p>whole page</p>", "x": "1"}
+    fields = render_source_message_fields(draft_render_source(template), context)
+    from mailing.services.transactional_rendering import render_template_string  # noqa: PLC0415
+
+    assert fields["html_body"] == render_template_string(html_body, context)
+    assert "logo_main@3x.png" not in fields["html_body"]
+
+
+@pytest.mark.parametrize(
+    "html_body",
+    [
+        "<p>Hi {{ first_name }}, thanks for coming.</p>",
+        "<div>{{ intro_text }} <a href=\"{{ update_url }}\">Update</a></div>",
+        '<hr><p style="color:#57606a;font-size:13px">{{ footer }}</p>',
+        "<h2>Submitted answers</h2><ol><li>{{ answer }}</li></ol>",
+    ],
+)
+def test_body_fragments_are_wrapped(org, html_body):
+    client = make_client(org, "dtc-courses")
+    assert html_fragment_uses_layout(client, html_body) is True
+
+
+def test_html_fragment_without_a_layout_row_fails_loud(org):
+    """The existing client contract: no row, no send -- never a generic shell."""
+    client = make_client(org, "dtc-courses")
+    template = make_template(client, "deadline-reminder", html_body="<p>{{ name }}</p>", text_body="{{ name }}")
+    with pytest.raises(MissingEmailLayout) as exc_info:
+        render_source_message_fields(draft_render_source(template), {"name": "Ada"})
+    assert exc_info.value.errors == {"layout": "not_found"}
+
+
+def test_html_fragment_honours_the_per_sender_layout_row(org):
+    client = make_client(org, "dtc-courses")
+    install_layout(client, "dtc-courses")
+    common = default_layouts()["dtc-courses"]["layout_html"]
+    EmailLayout.objects.create(
+        client=client,
+        sender_id="news",
+        brand_name="Sender Brand",
+        website_url="",
+        logo_url="",
+        layout_html=common.replace("DataTalks.Club", "Sender Brand"),
+    )
+    template = make_template(client, "deadline-reminder", html_body="<p>{{ name }}</p>", text_body="{{ name }}")
+    html = render_source_message_fields(draft_render_source(template), {"name": "Ada"}, sender_id="news")["html_body"]
+    assert 'alt="Sender Brand"' in html
+    other = render_source_message_fields(draft_render_source(template), {"name": "Ada"}, sender_id="hello")["html_body"]
+    assert 'alt="DataTalks.Club"' in other
+
+
+def test_the_weekly_renders_its_own_skeleton_and_never_a_layout_row(org):
+    """Owner exclusion: the Weekly is changed later, not now. It must not pick up
+    the common design even though its Relay client sits in the same organisation."""
+    source = inspect.getsource(newsletter_layout)
+    for reference in ("email_layouts", "EmailLayout", "render_with_layout", "get_layout_for_client"):
+        assert reference not in source
+    document = newsletter_layout.document(
+        title="DataTalks.Club Weekly",
+        preheader="This week",
+        banner_html="",
+        intro_html="<p>Hi</p>",
+        sections=newsletter_layout.sections_html([]),
+        web_view_url="https://x.example/w",
+        forward_url="https://x.example/f",
+    )
+    assert "DataTalks.Club Weekly" in document
+    assert "logo_main@3x.png" not in document
+    assert "max-width:600px" not in document
+    # And its Relay client is deliberately not on the allowlist.
+    assert WEEKLY_CLIENT not in DTC_COMMON_LAYOUT_CLIENTS
+    assert WEEKLY_CLIENT in DTC_LEGACY_LAYOUT_CLIENTS
+
+
+def test_layout_row_renders_from_the_stored_string_alone(org):
+    """What production stores is what a send renders: no Python-side markup."""
+    client = make_client(org, "dtc-website")
+    install_layout(client, "dtc-website")
+    html, layout = render_with_layout(client=client, subject="Tomorrow's event", body_html="<p>Hello</p>")
+    assert html.startswith("<!DOCTYPE html>") and layout.layout_html == DTC_COMMON_LAYOUT_HTML
+    assert "<title>Tomorrow&#x27;s event</title>" in html
+    assert "<p>Hello</p>" in html

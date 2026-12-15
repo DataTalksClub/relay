@@ -167,7 +167,8 @@ def test_send_without_version_uses_latest_published_then_draft(
     draft_message = TransactionalMessage.objects.get(idempotency_key="reg-1")
     assert draft_message.template_version is None
     assert draft_message.subject == "You're registered: Community Lunch"
-    assert "email-header" in draft_message.html_body
+    # dtc-website renders inside the approved common design (Hub intake 30ddc8fa).
+    assert 'class="card"' in draft_message.html_body and "logo_main@3x.png" in draft_message.html_body
     assert enqueued and "template_version" not in enqueued[0]
 
     markdown_template.markdown_body = "# v1 body {{ user_name }}"
@@ -654,7 +655,8 @@ def test_markdown_send_wraps_body_in_email_shell_with_footer(
     assert "DataTalks.Club" in message.html_body
     assert "Relay" not in message.html_body
     assert "<h1>Hi Ada</h1>" in message.html_body
-    assert "email-footer" in message.html_body
+    # dtc-website: the approved common design's footer block (Hub intake 30ddc8fa).
+    assert 'class="ftr pad"' in message.html_body
     # Text part is read from the rendered body: no HTML, no markdown syntax.
     assert message.text_body.startswith("Hi Ada")
     assert "# Hi Ada" not in message.text_body

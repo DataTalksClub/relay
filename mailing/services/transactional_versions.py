@@ -19,6 +19,7 @@ from django.core.validators import URLValidator
 
 from mailing.models import EmailTemplate, EmailTemplateVersion
 from mailing.services.api import ApiValidationError, isoformat
+from mailing.services.email_layouts import html_fragment_uses_layout
 from mailing.services.transactional_catalog import normalize_required_context
 from mailing.services.transactional_markdown import (
     email_html_to_text,
@@ -161,7 +162,10 @@ def render_source_message_fields(source, context, *, sender_id=""):
     substitution first, then markdown to HTML, then the CLIENT'S OWN layout
     shell. The text part is read from that same rendered body HTML (links as
     ``label (url)``, no markup or markdown syntax) plus any version-approved
-    layout actions.
+    layout actions. An HTML template renders inside the layout only where
+    :func:`~mailing.services.email_layouts.html_fragment_uses_layout` says so
+    (the DataTalks.Club common-design allowlist, page fragments only); every
+    other HTML template is returned as before, with no shell.
     """
     subject = render_template_string(source.subject, context)
     if source.markdown_body:
@@ -181,9 +185,14 @@ def render_source_message_fields(source, context, *, sender_id=""):
                 source, email_html_to_text(body_html), layout_context, sender_id=sender_id
             ),
         }
+    html_body = render_template_string(source.html_body, context)
+    if html_fragment_uses_layout(source.template.client, source.html_body):
+        # An HTML page fragment of an explicitly listed client renders inside
+        # the same layout row as its Markdown mail; the text part is untouched.
+        html_body = wrap_email_html(subject, html_body, client=source.template.client, sender_id=sender_id)
     return {
         "subject": subject,
-        "html_body": render_template_string(source.html_body, context),
+        "html_body": html_body,
         "text_body": render_template_string(source.text_body, context),
     }
 

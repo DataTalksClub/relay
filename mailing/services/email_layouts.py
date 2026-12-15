@@ -10,6 +10,9 @@ and send fail instead of wrapping mail in a generic default shell.
 Hub intake 2c647759: merged via PR (merge-gate compliance, no behavior change).
 """
 
+import re
+from pathlib import Path
+
 from django.template import Context, Template
 from django.utils.safestring import mark_safe
 
@@ -263,6 +266,107 @@ DTC_WEBSITE_LAYOUT_HTML = """<!DOCTYPE html>
 """
 
 
+# Approved common DataTalks.Club design (Hub intake 30ddc8fa; owner approval
+# 2026-12-15: "Да, мне это нравится, давай это использовать").
+#
+# One maintained source for every non-Weekly DataTalks.Club communication sent
+# by its websites: ``mailing/email_layouts/dtc_common.html``. It is the whole
+# layout (header wordmark, bordered neutral card, body, footer), so a stored
+# row equals the file byte for byte and renders on any image that knows the
+# layout context (it uses only subject/body_html/brand_name/brand_logo_url and
+# the allowlisted footer keys).
+#
+# Scope is an explicit allowlist of client slugs (DTC_COMMON_LAYOUT_CLIENTS),
+# never the organisation: ops alerters, the Weekly's own client and every
+# unknown slug in the DataTalksClub organisation keep the design they have.
+# The Weekly itself never touches a layout row: it renders its own skeleton
+# (mailing/services/newsletter_layout.py) and is excluded by the owner.
+#
+# Light is the inline baseline. Dark follows the client's dark preference
+# (prefers-color-scheme, with the white wordmark swapped in through <picture>);
+# clients that neither swap nor query dark keep the light card, and clients
+# that rewrite styles but skip <picture> (Outlook.com) keep the main wordmark
+# on a light chip. Known caveat: Gmail's dark theme inverts the card but not
+# images, so the main wordmark stays dark there.
+#
+# Two real paths carry DataTalks.Club website mail and both read this row:
+#   - Markdown templates (the website's ~47 purposes, talk leads) always render
+#     inside their client's layout row (render_with_layout);
+#   - HTML templates (CMP course notifications, Academy follow-ups) render
+#     inside it only where html_fragment_uses_layout says so: a listed client
+#     AND a page fragment. Full documents, {{ x|safe }} passthroughs and
+#     templates with their own page shell are returned exactly as before.
+DTC_COMMON_LAYOUT_PATH = Path(__file__).resolve().parent.parent / "email_layouts" / "dtc_common.html"
+DTC_LOGO_MAIN_URL = "https://datatalks.club/docs/assets/images/brand-assets/png/logo_main@3x.png"
+DTC_LOGO_WHITE_URL = "https://datatalks.club/docs/assets/images/brand-assets/png/logo_white@3x.png"
+DTC_WEBSITE_URL = "https://datatalks.club"
+DTC_COURSES_URL = "https://courses.datatalks.club"
+
+# Clients whose mail is a DataTalks.Club website communication and not the Weekly.
+DTC_COMMON_LAYOUT_CLIENTS = ("dtc-website", "talk-leads", "dtc-courses", "dtc-academy")
+
+# Clients that stay on the ported pre-Relay site design on purpose: the Weekly's
+# own Relay scope (excluded by the owner: "мы поменяем, но позже, не сейчас") and
+# the ops alerters, which are not website communications.
+DTC_LEGACY_LAYOUT_CLIENTS = ("dtc-newsletter", "maven", "contabo-monitors")
+
+
+def _read_dtc_common_layout():
+    return DTC_COMMON_LAYOUT_PATH.read_text(encoding="utf-8").strip()
+
+
+DTC_COMMON_LAYOUT_HTML = _read_dtc_common_layout()
+
+
+def _dtc_common_spec(website_url):
+    """Spec for one client on the approved common design."""
+    return {
+        "brand_name": "DataTalks.Club",
+        "website_url": website_url,
+        "logo_url": DTC_LOGO_MAIN_URL,
+        "layout_html": DTC_COMMON_LAYOUT_HTML,
+    }
+
+
+def _is_passthrough_html(html_body):
+    """True when a template body is nothing but template tags (``{{ body|safe }}``)."""
+    return not re.sub(r"\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}", "", html_body or "", flags=re.S).strip()
+
+
+def html_fragment_uses_layout(client, html_body):
+    """Whether a non-Markdown template body renders inside the client's layout.
+
+    Markdown templates always do. An HTML template does so only for a client
+    on the common-design allowlist (``DTC_COMMON_LAYOUT_CLIENTS``) and only
+    when the body is a page fragment. Everything else is returned exactly as
+    before: a full document (``<html>``/``<body>``/doctype), a passthrough
+    that is just a ``{{ ...|safe }}`` variable the caller fills with whole
+    pages, and a template that carries its own page shell (it opens with a
+    full-width presentation table). Classification reads the stored source, so
+    it never depends on what a send puts in the context.
+    """
+    if (getattr(client, "slug", "") or "") not in DTC_COMMON_LAYOUT_CLIENTS:
+        return False
+    source = (html_body or "").lstrip()
+    lowered = source.lower()
+    if re.search(r"</?(html|body|head)\b", lowered) or "<!doctype" in lowered or _is_passthrough_html(source):
+        return False
+    first_tag = re.match(r"<[a-z][a-z0-9]*\b[^>]*>", lowered)
+    if first_tag and first_tag.group(0).startswith("<table") and 'width="100%"' in first_tag.group(0):
+        return False
+    return True
+
+
+def _dtc_legacy_spec():
+    """Spec that keeps a client exactly on the ported pre-Relay site design."""
+    return {
+        "brand_name": "DataTalks.Club",
+        "website_url": DTC_WEBSITE_URL,
+        "logo_url": "",
+        "layout_html": DTC_WEBSITE_LAYOUT_HTML,
+    }
+
+
 def _neutral_brand_shell(brand_name, website_url=""):
     """Minimal neutral plain shell with hardcoded brand (no invented styling, never Relay)."""
     site_line = (
@@ -331,18 +435,15 @@ def default_layouts():
             "logo_url": "",
             "layout_html": _neutral_brand_shell("PocketShell", "https://pocketshell.io"),
         },
-        "dtc-courses": {
-            "brand_name": "DataTalks.Club",
-            "website_url": "https://courses.datatalks.club",
-            "logo_url": "",
-            "layout_html": _neutral_brand_shell("DataTalks.Club", "https://courses.datatalks.club"),
-        },
-        "dtc-website": {
-            "brand_name": "DataTalks.Club",
-            "website_url": "https://datatalks.club",
-            "logo_url": "",
-            "layout_html": DTC_WEBSITE_LAYOUT_HTML,
-        },
+        # Approved common DataTalks.Club design (explicit allowlist, see DTC_COMMON_LAYOUT_CLIENTS).
+        "dtc-courses": _dtc_common_spec(DTC_COURSES_URL),
+        "dtc-website": _dtc_common_spec(DTC_WEBSITE_URL),
+        "talk-leads": _dtc_common_spec(DTC_WEBSITE_URL),
+        "dtc-academy": _dtc_common_spec(DTC_WEBSITE_URL),
+        # Kept on the ported pre-Relay site design (see DTC_LEGACY_LAYOUT_CLIENTS).
+        "dtc-newsletter": _dtc_legacy_spec(),
+        "maven": _dtc_legacy_spec(),
+        "contabo-monitors": _dtc_legacy_spec(),
         "hetzner-maintenance": {
             "brand_name": "DataTalks.Club Ops",
             "website_url": "https://datatalks.club",
@@ -378,15 +479,12 @@ def ensure_default_layouts(*, sender_id=""):
     for client in Client.objects.all():
         spec = defaults.get(client.slug)
         if spec is None:
-            # Unknown slug: organisation-based fallback for the DTC family.
+            # Unknown slug: organisation-based fallback for the DTC family. It
+            # stays the ported pre-Relay site design on purpose: an unlisted
+            # client never picks up the approved common design by accident.
             org = (client.organization.slug if client.organization_id else "").lower()
             if org == "datatalksclub":
-                spec = {
-                    "brand_name": "DataTalks.Club",
-                    "website_url": "https://datatalks.club",
-                    "logo_url": "",
-                    "layout_html": defaults["dtc-website"]["layout_html"],
-                }
+                spec = _dtc_legacy_spec()
             else:
                 continue
         layout, was_created = EmailLayout.objects.get_or_create(

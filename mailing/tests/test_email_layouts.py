@@ -7,6 +7,7 @@ from mailing.models import Client, EmailLayout, EmailTemplate, Organization
 from mailing.services.api_errors import ApiValidationError
 from mailing.services.auth import create_client_api_key
 from mailing.services.email_layouts import (
+    DTC_LEGACY_LAYOUT_CLIENTS,
     MissingEmailLayout,
     default_layouts,
     ensure_default_layouts,
@@ -207,10 +208,12 @@ def test_ensure_default_layouts_creates_distinct_shells(org):
     assert brands["aisl"] == "AI Shipping Labs"
     assert brands["agent-git-lab"] == "Agent Git Lab"
     assert brands["pocketshell"] == "PocketShell"
-    # The dtc-website row carries the ported pre-Relay site design.
+    # The dtc-website row carries the approved common DataTalks.Club design
+    # (Hub intake 30ddc8fa); the ported pre-Relay shell now serves the clients
+    # kept off that design on purpose.
     assert brands["dtc-website"] == "DataTalks.Club"
-    assert "#4f6f13" in shells["dtc-website"]
-    assert "#0a0a0a" in shells["dtc-website"]
+    assert shells["dtc-website"] == default_layouts()["dtc-website"]["layout_html"]
+    assert "logo_main@3x.png" in shells["dtc-website"]
 
 
 def test_aisl_layout_is_ported_pre_relay_base_not_invented():
@@ -232,7 +235,7 @@ def test_aisl_layout_is_ported_pre_relay_base_not_invented():
         assert invented not in aisl_html
     assert "Relay" not in aisl_html
     # Non-ported clients: no pre-Relay shell existed -> neutral plain shells, distinct, no Relay.
-    for slug in ("agent-git-lab", "pocketshell", "dtc-courses", "hetzner-maintenance"):
+    for slug in ("agent-git-lab", "pocketshell", "hetzner-maintenance"):
         html = specs[slug]["layout_html"]
         assert "Relay" not in html
         assert "body_html" in html
@@ -240,34 +243,37 @@ def test_aisl_layout_is_ported_pre_relay_base_not_invented():
     assert specs["agent-git-lab"]["layout_html"] != specs["pocketshell"]["layout_html"]
 
 
-def test_dtc_website_layout_is_ported_pre_relay_site_design():
-    """dtc-website layout must be the OLD datatalks.club site email design, not a new shell.
+def test_dtc_common_design_and_kept_legacy_shells():
+    """dtc-website carries the APPROVED common design; the ported pre-Relay site
+    design stays only for the clients deliberately kept off it.
 
-    Source: website repo templates/community_base/mail/email.html (the
-    package-mail override rendered before the Relay migration). Markers that
-    distinguish it from the generic 600px sans-serif fallback: the black
-    #0a0a0a header, DTC olive #4f6f13 body links, #666666 footer with
+    Source of the legacy shell: website repo templates/community_base/mail/
+    email.html (the package-mail override rendered before the Relay migration).
+    Markers that distinguish it from the generic 600px sans-serif fallback:
+    the black #0a0a0a header, DTC olive #4f6f13 body links, #666666 footer with
     #595959 footer links, and the brand header/footer with
     footer_note/verify_email_url/unsubscribe_url blocks.
     """
     specs = default_layouts()
-    dtc_html = specs["dtc-website"]["layout_html"]
     assert specs["dtc-website"]["brand_name"] == "DataTalks.Club"
     assert specs["dtc-website"]["website_url"] == "https://datatalks.club"
-    # Pre-Relay DTC design markers.
-    assert "#0a0a0a" in dtc_html  # black header from old site design
-    assert "#4f6f13" in dtc_html  # DTC olive link color from old site design
-    assert "#666666" in dtc_html  # footer ink from old site design
-    assert "#595959" in dtc_html  # footer links from old site design
-    assert "{{ brand_name }}" in dtc_html
-    assert "&copy; {{ brand_name }}" in dtc_html
-    assert "body_html" in dtc_html
-    assert "footer_note" in dtc_html
-    assert "verify_email_url" in dtc_html
-    assert "unsubscribe_url" in dtc_html
-    assert "Relay" not in dtc_html
-    # AISL olive must not leak into the DTC shell and vice versa.
-    assert "#6b8e23" not in dtc_html
+    assert "logo_main@3x.png" in specs["dtc-website"]["layout_html"]
+    for slug in DTC_LEGACY_LAYOUT_CLIENTS:
+        dtc_html = specs[slug]["layout_html"]
+        # Pre-Relay DTC design markers.
+        assert "#0a0a0a" in dtc_html  # black header from old site design
+        assert "#4f6f13" in dtc_html  # DTC olive link color from old site design
+        assert "#666666" in dtc_html  # footer ink from old site design
+        assert "#595959" in dtc_html  # footer links from old site design
+        assert "{{ brand_name }}" in dtc_html
+        assert "&copy; {{ brand_name }}" in dtc_html
+        assert "body_html" in dtc_html
+        assert "footer_note" in dtc_html
+        assert "verify_email_url" in dtc_html
+        assert "unsubscribe_url" in dtc_html
+        assert "Relay" not in dtc_html
+    # AISL olive must not leak into a DTC shell and vice versa.
+    assert "#6b8e23" not in specs["dtc-website"]["layout_html"]
     assert "#4f6f13" not in specs["aisl"]["layout_html"]
 
 
