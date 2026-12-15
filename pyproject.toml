@@ -29,6 +29,7 @@ browser = [
     "playwright>=1.63.0",
 ]
 dev = [
+    "pillow>=13.0.0",
     "psycopg2-binary>=2.9.11",  # Direct-connection PostgreSQL preflight tests.
     "pytest>=8.4.0",
     "pytest-django>=4.12.0",

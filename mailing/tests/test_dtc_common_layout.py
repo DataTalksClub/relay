@@ -8,11 +8,13 @@ alerters, not any other brand.
 """
 
 import hashlib
+import importlib.util
 import inspect
 import re
 from pathlib import Path
 
 import pytest
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from mailing.models import Client, EmailLayout, EmailTemplate, Organization
 from mailing.services import newsletter_layout
@@ -33,10 +35,24 @@ from mailing.services.email_layouts import (
 from mailing.services.transactional_versions import draft_render_source, render_source_message_fields
 
 LAYOUT_DIR = Path(__file__).resolve().parents[1] / "email_layouts"
-WORDMARKS = {
+BRAND_DIR = LAYOUT_DIR / "brand"
+ASSET_BUILDER = Path(__file__).resolve().parents[2] / "scripts" / "build_dtc_wordmark_assets.py"
+OFFICIAL_WORDMARKS = {
     "logo_main@3x.png": "27db07491c57114291ac9c7e97052b082537f1b091a3b4551f224dca3ad7c7d4",
     "logo_white@3x.png": "3ef88a52f33e4625e8009bb756b7fc930a31bc520d2ac70a4d8bdbc09aefed21",
 }
+# Built from the official files by scripts/build_dtc_wordmark_assets.py.
+HEADER_IMAGES = {
+    "logo_main_on_white@3x.png": "49e8471cafbab3a1e9c4fb83604cbc8dfc171780d66b706c04bb77e6d6095fb0",
+    "logo_white_padded@3x.png": "11e0ea2c8b461eec20d4891aaf28295bbb7e3954c78bff473b795b460f887deb",
+}
+# The width the layout gives the header image, in CSS px.
+HEADER_IMAGE_WIDTH = 150
+# A high-density phone shows that image at 3x; contrast is measured there.
+ANALYSIS_SCALE = 3
+# Header colours a client may paint around the light image it leaves alone:
+# the Gmail apps turn the white card nearly black; the last is the layout's own.
+FORCED_DARK_HEADERS = ("#000000", "#0d0d0d", "#1f1f1f", "#2d2d2d", "#161b22")
 WEEKLY_CLIENT = "dtc-newsletter"  # the Weekly's own Relay client
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -87,20 +103,150 @@ def test_one_file_is_the_single_source_for_every_common_client():
 
 
 def test_wordmarks_are_the_official_files_served_cross_origin():
-    """Unmodified brand PNGs, loaded from this public repository at a pinned commit.
+    """Unmodified brand PNGs and the header images built from them, each at a pinned hash.
 
     datatalks.club answers with Cross-Origin-Resource-Policy: same-origin, which
     a browser-based mail client honours, so its URLs cannot go into an email.
     """
-    brand = LAYOUT_DIR / "brand"
-    assert sorted(path.name for path in brand.glob("*.png")) == sorted(WORDMARKS)
-    for name, digest in WORDMARKS.items():
-        assert hashlib.sha256((brand / name).read_bytes()).hexdigest() == digest
+    assert sorted(path.name for path in BRAND_DIR.glob("*.png")) == sorted([*OFFICIAL_WORDMARKS, *HEADER_IMAGES])
+    for name, digest in {**OFFICIAL_WORDMARKS, **HEADER_IMAGES}.items():
+        assert hashlib.sha256((BRAND_DIR / name).read_bytes()).hexdigest() == digest
     prefix = f"https://raw.githubusercontent.com/DataTalksClub/relay/{DTC_WORDMARK_COMMIT}/mailing/email_layouts/brand/"
     assert DTC_LOGO_MAIN_URL == prefix + "logo_main@3x.png"
     assert DTC_LOGO_WHITE_URL == prefix + "logo_white@3x.png"
     assert DTC_LOGO_MAIN_URL in DTC_COMMON_LAYOUT_HTML and DTC_LOGO_WHITE_URL in DTC_COMMON_LAYOUT_HTML
     assert "datatalks.club/docs" not in DTC_COMMON_LAYOUT_HTML
+
+
+def _asset_builder():
+    spec = importlib.util.spec_from_file_location("build_dtc_wordmark_assets", ASSET_BUILDER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _rgb(hex_colour):
+    return tuple(int(hex_colour[i : i + 2], 16) for i in (1, 3, 5))
+
+
+def _contrast(first, second):
+    """WCAG contrast ratio between two sRGB colours."""
+
+    def luminance(rgb):
+        linear = [c / 255 / 12.92 if c / 255 <= 0.04045 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in rgb]
+        return sum(weight * channel for weight, channel in zip((0.2126, 0.7152, 0.0722), linear, strict=True))
+
+    lighter, darker = sorted((luminance(first), luminance(second)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _analysis_size(canvas):
+    width = HEADER_IMAGE_WIDTH * ANALYSIS_SCALE
+    return width, round(width * canvas[1] / canvas[0])
+
+
+def _shown_on(artwork, header):
+    """A header image as a client shows it: HEADER_IMAGE_WIDTH wide, on the given header colour."""
+    scaled = artwork.resize(_analysis_size(artwork.size), Image.LANCZOS).convert("RGBA")
+    return Image.alpha_composite(Image.new("RGBA", scaled.size, _rgb(header) + (255,)), scaled).convert("RGB")
+
+
+def _edge_pixels(image):
+    """The outermost pixels of the image box: what touches the header around it."""
+    width, height = image.size
+    strips = (
+        image.crop((0, 0, width, 1)),
+        image.crop((0, height - 1, width, height)),
+        image.crop((0, 0, 1, height)),
+        image.crop((width - 1, 0, width, height)),
+    )
+    data = b"".join(strip.tobytes() for strip in strips)
+    return [data[i : i + 3] for i in range(0, len(data), 3)]
+
+
+def _ink_mask(builder):
+    """The wordmark's own pixels, where they land in a header image, at analysis size."""
+    official = Image.open(BRAND_DIR / builder.OFFICIAL_MAIN).convert("RGBA")
+    canvas = (official.width + 2 * builder.PADDING, official.height + 2 * builder.PADDING)
+    mask = Image.new("L", canvas, 0)
+    mask.paste(official.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0), (builder.PADDING, builder.PADDING))
+    return mask.resize(_analysis_size(canvas), Image.BILINEAR).point(lambda value: 255 if value >= 128 else 0)
+
+
+def _lettering_contrast(shown, mask):
+    """Contrast between the wordmark's strokes and what the client shows right around them."""
+    strokes = mask.filter(ImageFilter.MinFilter(3))  # without their anti-aliased edge
+    surround = ImageChops.subtract(mask.filter(ImageFilter.MaxFilter(7)), mask)
+
+    def mean_over(region):
+        # multiply() divides by 255, so dividing by the pixel count gives 0..255 again.
+        weighted = (ImageChops.multiply(channel, region) for channel in shown.split())
+        pixels = ImageStat.Stat(region).sum[0] / 255
+        return tuple(ImageStat.Stat(channel).sum[0] / pixels for channel in weighted)
+
+    return _contrast(mean_over(strokes), mean_over(surround))
+
+
+def _same_wordmark_without_backing(builder):
+    """The official main wordmark where the backed image has it, on nothing."""
+    official = Image.open(BRAND_DIR / builder.OFFICIAL_MAIN).convert("RGBA")
+    canvas = (official.width + 2 * builder.PADDING, official.height + 2 * builder.PADDING)
+    bare = Image.new("RGBA", canvas, (0, 0, 0, 0))
+    bare.alpha_composite(official, (builder.PADDING, builder.PADDING))
+    return bare
+
+
+def test_header_images_are_rebuilt_from_the_official_wordmarks():
+    """The committed header images are exactly what the builder makes of the official files."""
+    builder = _asset_builder()
+    backed, padded = builder.build(BRAND_DIR / builder.OFFICIAL_MAIN, BRAND_DIR / builder.OFFICIAL_WHITE)
+    for name, image in ((builder.BACKED_MAIN, backed), (builder.PADDED_WHITE, padded)):
+        stored = Image.open(BRAND_DIR / name)
+        assert stored.size == image.size and stored.mode == image.mode
+        assert stored.convert("RGBA").tobytes() == image.convert("RGBA").tobytes()
+
+    # The main wordmark pixel for pixel, on a backing that has no alpha channel.
+    pad = builder.PADDING
+    official = Image.open(BRAND_DIR / builder.OFFICIAL_MAIN).convert("RGBA")
+    on_white = Image.alpha_composite(Image.new("RGBA", official.size, builder.BACKING + (255,)), official)
+    placed = backed.convert("RGBA").crop((pad, pad, pad + official.width, pad + official.height))
+    assert ImageChops.difference(placed, on_white).getbbox() is None
+    assert backed.mode == "RGB" and "A" in padded.getbands()
+
+    # Both wordmarks start on the same pixels, so one image box serves light and dark.
+    origin = (pad + official.getchannel("A").getbbox()[0], pad + official.getchannel("A").getbbox()[1])
+    not_backing = ImageChops.difference(backed, Image.new("RGB", backed.size, builder.BACKING)).convert("L")
+    assert not_backing.point(lambda value: 255 if value > 8 else 0).getbbox()[:2] == origin
+    assert padded.getchannel("A").point(lambda value: 255 if value >= 128 else 0).getbbox()[:2] == origin
+
+
+@pytest.mark.parametrize("header", FORCED_DARK_HEADERS)
+def test_backed_wordmark_reads_on_a_forced_dark_header(header):
+    """The default header image needs no stylesheet to stay readable on a dark header.
+
+    The Gmail apps turn the card dark but show the light image unchanged. The
+    backing is in the file: opaque, visible as a light chip all around the
+    wordmark, and the lettering keeps its contrast wherever the header goes.
+    """
+    builder = _asset_builder()
+    artwork = Image.open(BRAND_DIR / builder.BACKED_MAIN)
+    assert "A" not in artwork.getbands()
+    shown = _shown_on(artwork, header)
+    assert min(_contrast(pixel, _rgb(header)) for pixel in _edge_pixels(shown)) >= 3
+    assert _lettering_contrast(shown, _ink_mask(builder)) >= 7
+
+
+@pytest.mark.parametrize("header", FORCED_DARK_HEADERS)
+def test_transparent_wordmark_fails_the_same_check(header):
+    """What the production screenshot showed: the official file alone on that header.
+
+    Same wordmark, same place, only the backing missing: nothing separates it
+    from the header and the lettering loses its contrast.
+    """
+    builder = _asset_builder()
+    shown = _shown_on(_same_wordmark_without_backing(builder), header)
+    assert max(_contrast(pixel, _rgb(header)) for pixel in _edge_pixels(shown)) < 3
+    assert _lettering_contrast(shown, _ink_mask(builder)) < 3
 
 
 def test_common_layout_carries_the_approved_design_tokens():
