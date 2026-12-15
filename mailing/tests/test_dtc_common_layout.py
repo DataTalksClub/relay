@@ -124,6 +124,11 @@ def test_common_layout_carries_the_approved_design_tokens():
     # A button still stored black in an already-published template version.
     assert 'td[bgcolor="#0a0a0a"] a { background-color: #315f8f !important; color: #ffffff !important; }' in html
     assert 'td[bgcolor="#0a0a0a"] a { background-color: #58a6ff !important; color: #0d1117 !important; }' in html
+    # ...and the light recolour precedes the dark block, so dark wins over it
+    # (same specificity: source order decides).
+    assert html.index('td[bgcolor="#0a0a0a"] a { background-color: #315f8f') < html.index(
+        "@media (prefers-color-scheme: dark)"
+    )
     assert 'alt="DataTalks.Club" width="144"' in html
     assert "{{ body_html" in html
     for key in ("footer_note", "verify_email_url", "unsubscribe_url", "{{ brand_name }}"):

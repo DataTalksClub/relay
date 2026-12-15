@@ -31,6 +31,10 @@
       .page { padding: 24px 12px !important; }
       .logo { width: 132px !important; }
     }
+    /* Transitional: a button still stored black in an already-published template
+       version takes the design's button colours until that version ages out. */
+    td[bgcolor="#0a0a0a"] { background-color: #315f8f !important; }
+    td[bgcolor="#0a0a0a"] a { background-color: #315f8f !important; color: #ffffff !important; }
     @media (prefers-color-scheme: dark) {
       html, body, .page-t, .page { background-color: #0d1117 !important; }
       .card { background-color: #161b22 !important; border-color: #30363d !important; color: #e6edf3 !important; }
@@ -48,10 +52,6 @@
       td[bgcolor="#0a0a0a"] a { background-color: #58a6ff !important; color: #0d1117 !important; }
       .logo { color: #f0f6fc !important; }
     }
-    /* Transitional: a button still stored black in an already-published template
-       version takes the design's button colours until that version ages out. */
-    td[bgcolor="#0a0a0a"] { background-color: #315f8f !important; }
-    td[bgcolor="#0a0a0a"] a { background-color: #315f8f !important; color: #ffffff !important; }
     /* Clients that rewrite styles but skip <picture>/dark queries (Outlook.com):
        keep the main wordmark readable on a light chip. Invisible on the light card. */
     [data-ogsc] .logo-wrap { background-color: #ffffff !important; }
