@@ -10,7 +10,10 @@ alerters, not any other brand.
 import hashlib
 import importlib.util
 import inspect
+import os
 import re
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -22,10 +25,10 @@ from mailing.services.email_layouts import (
     DTC_COMMON_LAYOUT_CLIENTS,
     DTC_COMMON_LAYOUT_HTML,
     DTC_COMMON_LAYOUT_PATH,
+    DTC_HEADER_IMAGE_COMMIT,
     DTC_LEGACY_LAYOUT_CLIENTS,
     DTC_LOGO_MAIN_URL,
     DTC_LOGO_WHITE_URL,
-    DTC_WORDMARK_COMMIT,
     MissingEmailLayout,
     default_layouts,
     ensure_default_layouts,
@@ -111,9 +114,9 @@ def test_wordmarks_are_the_official_files_served_cross_origin():
     assert sorted(path.name for path in BRAND_DIR.glob("*.png")) == sorted([*OFFICIAL_WORDMARKS, *HEADER_IMAGES])
     for name, digest in {**OFFICIAL_WORDMARKS, **HEADER_IMAGES}.items():
         assert hashlib.sha256((BRAND_DIR / name).read_bytes()).hexdigest() == digest
-    prefix = f"https://raw.githubusercontent.com/DataTalksClub/relay/{DTC_WORDMARK_COMMIT}/mailing/email_layouts/brand/"
-    assert DTC_LOGO_MAIN_URL == prefix + "logo_main@3x.png"
-    assert DTC_LOGO_WHITE_URL == prefix + "logo_white@3x.png"
+    prefix = f"https://raw.githubusercontent.com/DataTalksClub/relay/{DTC_HEADER_IMAGE_COMMIT}/mailing/email_layouts/brand/"
+    assert DTC_LOGO_MAIN_URL == prefix + "logo_main_on_white@3x.png"
+    assert DTC_LOGO_WHITE_URL == prefix + "logo_white_padded@3x.png"
     assert DTC_LOGO_MAIN_URL in DTC_COMMON_LAYOUT_HTML and DTC_LOGO_WHITE_URL in DTC_COMMON_LAYOUT_HTML
     assert "datatalks.club/docs" not in DTC_COMMON_LAYOUT_HTML
 
@@ -249,6 +252,95 @@ def test_transparent_wordmark_fails_the_same_check(header):
     assert _lettering_contrast(shown, _ink_mask(builder)) < 3
 
 
+def _header_file(url):
+    """The committed file behind a header image URL, which must be pinned to the published commit."""
+    prefix = f"https://raw.githubusercontent.com/DataTalksClub/relay/{DTC_HEADER_IMAGE_COMMIT}/mailing/email_layouts/brand/"
+    assert url.startswith(prefix)
+    return BRAND_DIR / url[len(prefix) :]
+
+
+def _image_a_client_keeps_without_styles(html):
+    """The <img> a client keeps that paints the page itself and skips <picture>: no <style>, no <source>."""
+    html = re.sub(r"<style\b.*?</style>", "", html, flags=re.S)
+    html = re.sub(r"</?picture\b[^>]*>|<source\b[^>]*>", "", html)
+    return re.search(r"<img\b[^>]*>", html).group(0)
+
+
+def test_dark_swap_shares_the_image_box_of_the_default():
+    """Light and dark fill one 150x56 box, so the wordmark does not move between them."""
+    html = DTC_COMMON_LAYOUT_HTML
+    dark = re.search(r'<source media="\(prefers-color-scheme: dark\)" srcset="([^"]+)"', html).group(1)
+    light = re.search(r"\{% else %}([^{]+)\{% endif %}", html).group(1)
+    assert DTC_LOGO_WHITE_URL == dark and DTC_LOGO_MAIN_URL == light
+    assert Image.open(_header_file(dark)).size == Image.open(_header_file(light)).size == (1990, 747)
+
+
+def test_header_keeps_the_approved_spacing_around_the_larger_image_box():
+    """The box grew by the backing on every side and the padding shrank by the same amount.
+
+    So the wordmark is still 144px wide, 32px (20px on mobile) from the card's
+    edge and 20px (16px) below the top of the header, and the header is as
+    tall as the approved design.
+    """
+    html = DTC_COMMON_LAYOUT_HTML
+    official_width = Image.open(BRAND_DIR / "logo_main@3x.png").width
+    padding = _asset_builder().PADDING
+    baked = HEADER_IMAGE_WIDTH * padding / (official_width + 2 * padding)
+    assert abs(baked - 3) < 0.1 and abs(HEADER_IMAGE_WIDTH - 2 * baked - 144) < 0.1
+    assert "width:150px" in html and 'width="150" height="56"' in html
+    assert "padding:17px 29px 13px" in html  # was 20px 32px 16px
+    assert ".logo-h { padding: 13px 17px 8px !important; }" in html  # was 16px top, 11px bottom, 20px sides
+
+
+@pytest.mark.parametrize("header", FORCED_DARK_HEADERS)
+def test_layout_reads_on_a_forced_dark_header_without_its_styles(org, header):
+    """The regression: a client that turns the header dark and ignores the stylesheet.
+
+    The Gmail apps keep the <img> of an email and skip <style> and <picture>.
+    With both gone, the image the layout falls back to must be the backed
+    wordmark by itself: with the logo URL a stored row carries, which is what
+    production renders, and with the layout's own default.
+    """
+    builder = _asset_builder()
+    client = make_client(org, "dtc-website")
+    install_layout(client, "dtc-website")
+    template = make_template(client, "event-reminder", markdown_body="# {{ name }}\n\nSee you there.")
+    sent = render_source_message_fields(draft_render_source(template), {"name": "Tomorrow's event"}, sender_id="hello")
+    assert default_layouts()["dtc-website"]["logo_url"] == DTC_LOGO_MAIN_URL
+    EmailLayout.objects.filter(client=client, sender_id="").update(logo_url="")
+    own_default, _ = render_with_layout(client=client, subject="s", body_html="<p>Hello</p>")
+    for html in (sent["html_body"], own_default):
+        assert "<style" in html and "<picture" in html  # the whole layout, as a send stores it
+        img = _image_a_client_keeps_without_styles(html)
+        assert 'alt="DataTalks.Club"' in img and 'width="150" height="56"' in img
+        artwork = Image.open(_header_file(re.search(r'src="([^"]+)"', img).group(1)))
+        assert "A" not in artwork.getbands()
+        shown = _shown_on(artwork, header)
+        assert min(_contrast(pixel, _rgb(header)) for pixel in _edge_pixels(shown)) >= 3
+        assert _lettering_contrast(shown, _ink_mask(builder)) >= 7
+
+
+@pytest.mark.parametrize("url", [DTC_LOGO_MAIN_URL, DTC_LOGO_WHITE_URL])
+def test_header_images_are_published_cross_origin(url):
+    """The pinned URLs serve the committed bytes to a client on another origin.
+
+    Set RELAY_WORDMARK_FETCH=0 to skip; without a network the test skips too.
+    """
+    if os.environ.get("RELAY_WORDMARK_FETCH") == "0":
+        pytest.skip("RELAY_WORDMARK_FETCH=0")
+    request = urllib.request.Request(url, headers={"User-Agent": "relay-email-layout-test"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            body, headers, status = response.read(), response.headers, response.status
+    except urllib.error.HTTPError as exc:
+        pytest.fail(f"pinned artwork is not published: HTTP {exc.code} at {url}")
+    except OSError as exc:
+        pytest.skip(f"cannot reach the pinned commit: {exc}")
+    assert status == 200 and headers.get_content_type() == "image/png"
+    assert (headers.get("cross-origin-resource-policy") or "").lower() == "cross-origin"
+    assert hashlib.sha256(body).hexdigest() == HEADER_IMAGES[url.rsplit("/", 1)[-1]]
+
+
 def test_common_layout_carries_the_approved_design_tokens():
     html = DTC_COMMON_LAYOUT_HTML
     # Light baseline (inline) and dark preference.
@@ -261,13 +353,12 @@ def test_common_layout_carries_the_approved_design_tokens():
     assert "font-size:16px" in html and "font-family:Arial" in html
     assert ".bd h1 { font-size: 22px;" in html
     # Desktop 32px inset, 20px on mobile.
-    assert "padding:20px 32px 16px" in html and "padding-left: 20px !important" in html
+    assert "padding-left: 20px !important" in html
     # Independent review: the 144px wordmark stays on mobile, in a tighter header.
     assert ".logo { width: 132px" not in html
-    assert ".logo-h { padding-top: 16px !important; padding-bottom: 11px !important; }" in html
     assert "font-size:16px;line-height:1.5;color:#24292f" in html
     # Official wordmarks: main as the image, white swapped in for dark, readable alt text.
-    assert "logo_main@3x.png" in html and "logo_white@3x.png" in html
+    assert "logo_main_on_white@3x.png" in html and "logo_white_padded@3x.png" in html
     # The page around the card follows the dark preference too (tall screens).
     assert "html, body, .page-t, .page { background-color: #0d1117 !important; }" in html
     assert 'class="page-t"' in html
@@ -279,7 +370,9 @@ def test_common_layout_carries_the_approved_design_tokens():
     assert html.index('td[bgcolor="#0a0a0a"] a { background-color: #315f8f') < html.index(
         "@media (prefers-color-scheme: dark)"
     )
-    assert 'alt="DataTalks.Club" width="144"' in html
+    assert 'alt="DataTalks.Club" width="150" height="56"' in html
+    # The backing travels in the image, so no client-specific stylesheet paints it.
+    assert "[data-ogsc]" not in html
     assert "{{ body_html" in html
     for key in ("footer_note", "verify_email_url", "unsubscribe_url", "{{ brand_name }}"):
         assert key in html
@@ -344,7 +437,7 @@ def test_other_brands_keep_their_own_layouts(org):
     for slug, marker in (("aisl-website", "AI Shipping Labs"), ("aisl", "AI Shipping Labs"), ("agent-git-lab", "Agent Git Lab"), ("pocketshell", "PocketShell")):
         html = specs[slug]["layout_html"]
         assert marker in html
-        assert "logo_main@3x.png" not in html and DTC_COMMON_LAYOUT_HTML != html
+        assert "logo_main_on_white@3x.png" not in html and DTC_COMMON_LAYOUT_HTML != html
 
 
 def test_markdown_mail_renders_in_the_common_design_for_each_listed_client(org):
@@ -359,7 +452,7 @@ def test_markdown_mail_renders_in_the_common_design_for_each_listed_client(org):
         fields = render_source_message_fields(
             draft_render_source(template), {"name": "Giving AI agents reliable access to the web"}, sender_id="hello"
         )
-        assert "logo_main@3x.png" in fields["html_body"]
+        assert "logo_main_on_white@3x.png" in fields["html_body"]
         assert 'max-width:600px' in fields["html_body"]
         assert '<h1>Giving AI agents reliable access to the web starts soon</h1>' in fields["html_body"]
         assert "background-color:#0a0a0a" not in fields["html_body"]
@@ -388,7 +481,7 @@ def test_html_fragment_wraps_only_for_listed_clients(org, slug, wrapped):
     fields = render_source_message_fields(draft_render_source(template), {"name": "Ada", "url": "https://x.example/"})
     body = '<p>Hi Ada, the deadline is near.</p><p><a href="https://x.example/">Open</a></p>'
     if wrapped:
-        assert body in fields["html_body"] and "logo_main@3x.png" in fields["html_body"]
+        assert body in fields["html_body"] and "logo_main_on_white@3x.png" in fields["html_body"]
     else:
         assert fields["html_body"] == body
     # The plaintext part never changes.
@@ -416,7 +509,7 @@ def test_self_contained_html_is_never_wrapped(org, html_body):
     from mailing.services.transactional_rendering import render_template_string  # noqa: PLC0415
 
     assert fields["html_body"] == render_template_string(html_body, context)
-    assert "logo_main@3x.png" not in fields["html_body"]
+    assert "logo_main_on_white@3x.png" not in fields["html_body"]
 
 
 @pytest.mark.parametrize(
@@ -477,7 +570,7 @@ def test_the_weekly_renders_its_own_skeleton_and_never_a_layout_row(org):
         forward_url="https://x.example/f",
     )
     assert "DataTalks.Club Weekly" in document
-    assert "logo_main@3x.png" not in document
+    assert "logo_main_on_white@3x.png" not in document
     assert "max-width:600px" not in document
     # And its Relay client is deliberately not on the allowlist.
     assert WEEKLY_CLIENT not in DTC_COMMON_LAYOUT_CLIENTS

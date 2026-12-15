@@ -213,7 +213,7 @@ def test_ensure_default_layouts_creates_distinct_shells(org):
     # kept off that design on purpose.
     assert brands["dtc-website"] == "DataTalks.Club"
     assert shells["dtc-website"] == default_layouts()["dtc-website"]["layout_html"]
-    assert "logo_main@3x.png" in shells["dtc-website"]
+    assert "logo_main_on_white@3x.png" in shells["dtc-website"]
 
 
 def test_aisl_layout_is_ported_pre_relay_base_not_invented():
@@ -257,7 +257,7 @@ def test_dtc_common_design_and_kept_legacy_shells():
     specs = default_layouts()
     assert specs["dtc-website"]["brand_name"] == "DataTalks.Club"
     assert specs["dtc-website"]["website_url"] == "https://datatalks.club"
-    assert "logo_main@3x.png" in specs["dtc-website"]["layout_html"]
+    assert "logo_main_on_white@3x.png" in specs["dtc-website"]["layout_html"]
     for slug in DTC_LEGACY_LAYOUT_CLIENTS:
         dtc_html = specs[slug]["layout_html"]
         # Pre-Relay DTC design markers.

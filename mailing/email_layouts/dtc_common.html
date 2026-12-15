@@ -29,7 +29,7 @@
       .pad { padding-left: 20px !important; padding-right: 20px !important; }
       .pad-b { padding-top: 24px !important; padding-bottom: 24px !important; }
       .page { padding: 24px 12px !important; }
-      .logo-h { padding-top: 16px !important; padding-bottom: 11px !important; }
+      .logo-h { padding: 13px 17px 8px !important; }
     }
     /* Transitional: a button still stored black in an already-published template
        version takes the design's button colours until that version ages out. */
@@ -52,10 +52,6 @@
       td[bgcolor="#0a0a0a"] a { background-color: #58a6ff !important; color: #0d1117 !important; }
       .logo { color: #f0f6fc !important; }
     }
-    /* Clients that rewrite styles but skip <picture>/dark queries (Outlook.com):
-       keep the main wordmark readable on a light chip. Invisible on the light card. */
-    [data-ogsc] .logo-wrap { background-color: #ffffff !important; }
-    [data-ogsc] .logo-wrap picture { background-color: #ffffff !important; }
   </style>
   <!--[if mso]>
   <style> table, td { font-family: Arial, 'Helvetica Neue', Helvetica, sans-serif; } </style>
@@ -70,11 +66,13 @@
           <tr>
             <td class="card" align="left" bgcolor="#ffffff" style="background-color:#ffffff;border:1px solid #d0d7de;border-radius:8px">
               <div class="rule" style="border-bottom:1px solid #d0d7de">
-                <div class="pad logo-h" style="padding:20px 32px 16px">
-                  <span class="logo-wrap" style="display:inline-block;line-height:0;border-radius:6px">
+                <!-- The header images carry 3px of backing on every side, so this padding is
+                     3px tighter than the body's and the 144px wordmark still lines up with the text. -->
+                <div class="pad logo-h" style="padding:17px 29px 13px">
+                  <span class="logo-wrap" style="display:inline-block;line-height:0">
                     <picture style="display:inline-block">
-                      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/DataTalksClub/relay/0c56b36366b27657a8d08e31e88142d0a4f851d9/mailing/email_layouts/brand/logo_white@3x.png">
-                      <img class="logo" src="{% if brand_logo_url %}{{ brand_logo_url }}{% else %}https://raw.githubusercontent.com/DataTalksClub/relay/0c56b36366b27657a8d08e31e88142d0a4f851d9/mailing/email_layouts/brand/logo_main@3x.png{% endif %}" alt="DataTalks.Club" width="144" height="50" style="display:block;width:144px;height:auto;max-width:100%;border:0;outline:none;text-decoration:none;color:#0f172a;font-family:Arial,'Helvetica Neue',Helvetica,sans-serif;font-size:18px;font-weight:bold;line-height:50px">
+                      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/DataTalksClub/relay/e68344a56e25f7144c3e1116e4021f9f335a90b6/mailing/email_layouts/brand/logo_white_padded@3x.png">
+                      <img class="logo" src="{% if brand_logo_url %}{{ brand_logo_url }}{% else %}https://raw.githubusercontent.com/DataTalksClub/relay/e68344a56e25f7144c3e1116e4021f9f335a90b6/mailing/email_layouts/brand/logo_main_on_white@3x.png{% endif %}" alt="DataTalks.Club" width="150" height="56" style="display:block;width:150px;height:auto;max-width:100%;border:0;outline:none;text-decoration:none;color:#0f172a;font-family:Arial,'Helvetica Neue',Helvetica,sans-serif;font-size:18px;font-weight:bold;line-height:56px">
                     </picture>
                   </span>
                 </div>

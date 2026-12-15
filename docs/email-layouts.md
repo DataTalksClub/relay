@@ -32,14 +32,30 @@ touched.
 
 ### Wordmarks
 
-The header loads the official `logo_main@3x.png` and swaps in
-`logo_white@3x.png` under the dark preference. Both are the unmodified brand
-files committed under `mailing/email_layouts/brand/`, served from this public
-repository at the commit that added them (`DTC_WORDMARK_COMMIT`). The
-`datatalks.club` copies cannot be linked from an email: the site answers with
-`Cross-Origin-Resource-Policy: same-origin`, which a browser-based mail client
-honours on a directly loaded image. To move them, add a commit, point the two
-URLs in the layout and in the constants at it, and run the tests.
+The header loads `logo_main_on_white@3x.png` and swaps in
+`logo_white_padded@3x.png` under the dark preference. Both are built from the
+unmodified brand files committed under `mailing/email_layouts/brand/` by
+`scripts/build_dtc_wordmark_assets.py` (see the README there) and served from
+this public repository at the commit that added them
+(`DTC_HEADER_IMAGE_COMMIT`). The `datatalks.club` copies cannot be linked from
+an email: the site answers with `Cross-Origin-Resource-Policy: same-origin`,
+which a browser-based mail client honours on a directly loaded image. To move
+them, add a commit that contains the files, point the two URLs in the layout
+and in the constants at it, and run the tests.
+
+The default image is the main wordmark on an opaque white backing that is
+part of the file. The Gmail apps turn the page dark but show the light image
+unchanged, and they skip `<picture>`, so the transparent wordmark left its
+dark lettering on a nearly black header. The backing is white like the light
+card, where it is invisible. Both header images are 150px wide with 3px of
+padding on every side, and the header padding is 3px tighter than the body's,
+so the 144px wordmark lines up with the text and the header keeps the
+approved height.
+
+A row's `logo_url` wins over the layout's own default, and
+`default_layouts()` stores `DTC_LOGO_MAIN_URL` there. A publication that
+moves the default image must move the row's `logo_url` with it
+(`set_email_layout --logo-url`), or the row keeps serving the old file.
 
 ### Rolling out
 
@@ -71,10 +87,11 @@ clients' rows may change.
   the layout (`td[bgcolor="#0a0a0a"]`); remove it once no published version
   carries that markup.
 - Dark mode follows `prefers-color-scheme` with the white wordmark swapped in
-  through `<picture>`. Clients that invert colours but skip both (Gmail apps)
-  show the light wordmark on a dark card; Outlook.com keeps a light chip
-  behind it. Check those clients on a real device; a browser preview cannot
-  certify them.
+  through `<picture>`. Clients that turn the page dark but skip both (the
+  Gmail apps, Outlook.com) show the main wordmark on its white backing, a
+  light chip on the dark header. The tests simulate that with the stylesheet
+  and `<picture>` removed and measure the lettering's contrast; they are not a
+  capture of those clients. Check the chip on a real device.
 
 ### Recovery
 
@@ -83,4 +100,7 @@ The previous row content is the ported pre-Relay shell still returned by
 while the old image is still deployed, publish that shell with
 `set_email_layout --layout-file <file containing it>`. On an image with this
 change, rolling back means reverting the commit: the next `db_preflight`
-restores the rows.
+restores the rows. To go back to the layout before the backed wordmark,
+publish `mailing/email_layouts/dtc_common.html` at `5c74699` with
+`--logo-url` set to the `0c56b36` `logo_main@3x.png` URL; that brings back
+the wordmark the Gmail apps could not read.

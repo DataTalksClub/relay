@@ -168,7 +168,7 @@ def test_send_without_version_uses_latest_published_then_draft(
     assert draft_message.template_version is None
     assert draft_message.subject == "You're registered: Community Lunch"
     # dtc-website renders inside the approved common design (Hub intake 30ddc8fa).
-    assert 'class="card"' in draft_message.html_body and "logo_main@3x.png" in draft_message.html_body
+    assert 'class="card"' in draft_message.html_body and "logo_main_on_white@3x.png" in draft_message.html_body
     assert enqueued and "template_version" not in enqueued[0]
 
     markdown_template.markdown_body = "# v1 body {{ user_name }}"

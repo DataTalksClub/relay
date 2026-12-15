@@ -283,12 +283,11 @@ DTC_WEBSITE_LAYOUT_HTML = """<!DOCTYPE html>
 # (mailing/services/newsletter_layout.py) and is excluded by the owner.
 #
 # Light is the inline baseline. Dark follows the client's dark preference
-# (prefers-color-scheme, with the white wordmark swapped in through <picture>);
-# clients that neither swap nor query dark keep the light card, and clients
-# that rewrite styles but skip <picture> (Outlook.com) keep the main wordmark
-# on a light chip. Known caveat: Gmail's dark theme inverts the card but not
-# images, so the main wordmark stays dark there. The wordmarks are official
-# files served from this public repository (see DTC_LOGO_MAIN_URL).
+# (prefers-color-scheme, with the white wordmark swapped in through <picture>).
+# The default image needs no stylesheet to stay readable: it is the main
+# wordmark on an opaque white backing that is part of the file, because the
+# Gmail apps turn the page dark but show the light image unchanged, and
+# Outlook.com rewrites styles without following <picture>.
 #
 # Two real paths carry DataTalks.Club website mail and both read this row:
 #   - Markdown templates (the website's ~47 purposes, talk leads) always render
@@ -298,19 +297,20 @@ DTC_WEBSITE_LAYOUT_HTML = """<!DOCTYPE html>
 #     AND a page fragment. Full documents, {{ x|safe }} passthroughs and
 #     templates with their own page shell are returned exactly as before.
 DTC_COMMON_LAYOUT_PATH = Path(__file__).resolve().parent.parent / "email_layouts" / "dtc_common.html"
-# The official wordmarks (mailing/email_layouts/brand), served from this public
-# repository at the commit that added them. datatalks.club itself answers with
-# Cross-Origin-Resource-Policy: same-origin, which browser-based mail clients
-# honour, so its URLs cannot be linked from an email; GitHub serves them
-# cross-origin. The layout file repeats the URLs: a test keeps the two in step.
-DTC_WORDMARK_COMMIT = "0c56b36366b27657a8d08e31e88142d0a4f851d9"
+# The header images the layout loads (mailing/email_layouts/brand), served
+# from this public repository at the commit that added them. datatalks.club
+# itself answers with Cross-Origin-Resource-Policy: same-origin, which
+# browser-based mail clients honour, so its URLs cannot be linked from an
+# email; GitHub serves them cross-origin. The layout file repeats the URLs: a
+# test keeps the two in step.
+DTC_HEADER_IMAGE_COMMIT = "e68344a56e25f7144c3e1116e4021f9f335a90b6"
 DTC_LOGO_MAIN_URL = (
     "https://raw.githubusercontent.com/DataTalksClub/relay/"
-    f"{DTC_WORDMARK_COMMIT}/mailing/email_layouts/brand/logo_main@3x.png"
+    f"{DTC_HEADER_IMAGE_COMMIT}/mailing/email_layouts/brand/logo_main_on_white@3x.png"
 )
 DTC_LOGO_WHITE_URL = (
     "https://raw.githubusercontent.com/DataTalksClub/relay/"
-    f"{DTC_WORDMARK_COMMIT}/mailing/email_layouts/brand/logo_white@3x.png"
+    f"{DTC_HEADER_IMAGE_COMMIT}/mailing/email_layouts/brand/logo_white_padded@3x.png"
 )
 DTC_WEBSITE_URL = "https://datatalks.club"
 DTC_COURSES_URL = "https://courses.datatalks.club"
