@@ -184,34 +184,68 @@ components are already excluded from aggregate status and have no domain.
 `provider-events-worker`, `provider-events-worker-2`, and
 `provider-events-worker-3` are the running consumers.
 
-[Coolify's Compose documentation](https://coolify.io/docs/services/configuration/docker-compose#removed-compose-services)
-describes saving Source Compose with the three entries omitted, retaining
-their component settings, and re-adding the same names to restore them.
-Its automatic marking of legacy removed rows is documented for v4.7.0 and
-later. The installed v4.4.7
-[update API](https://github.com/coollabsio/coolify/blob/v4.4.7/app/Http/Controllers/Api/ServicesController.php)
-can save and reparse Source Compose without requesting a deployment, and its
-[parser](https://github.com/coollabsio/coolify/blob/v4.4.7/bootstrap/helpers/parsers.php)
-looks up components by service and name. The documentation and source
-support a candidate configuration-only round trip. They do not prove the
-installed version preserves every subresource or that saving changes also
-reconciles Docker.
+On 2026-12-15, an isolated VM passed the save and restore trial on Coolify
+v4.4.7 at the installed controller image digest
+`sha256:df5d62a743dd0a786cb604a9550243ef5ca04f610056852aff8b69faa9a06698`.
+Fixture `qvv1kc2xknympfj6ge41dnnb` used three exited image-only Alpine
+containers and a single healthy HTTP service with a synthetic environment
+binding and named volume. It used Docker Engine 29.1.3 and Compose 2.40.3.
+The HTTP probe ran on guest loopback. The VM, its Docker resources, and
+its disk and SSH keys were removed after the trial. The trial used only
+fixture resources and sent no mail.
 
-Before any approved maintenance, export the exact Source and Deployable
-Compose and record component UUIDs, status exclusions, domains, storage and
-environment bindings, runtime IDs, and the public image digest. Prove on the
-installed version in an approved fixture that saving only the three-source
-entry omission retains those component UUIDs and bindings, and that restoring
-the exact saved Source Compose restores its generated definition. Keep
-delivery disabled during that rehearsal. Before a production release, also
-prove what happens to the exited containers and to traffic during rollback.
-The v4.4.7
-[service deploy action](https://github.com/coollabsio/coolify/blob/v4.4.7/app/Actions/Service/StartService.php)
-uses `--remove-orphans --force-recreate`. A Compose round trip cannot restore
-an orphan container's identity, and force recreation can interrupt the
-single pooler while the candidate public web still uses it. The exact runtime
-gate continues to reject extra containers. Treat these as separate maintenance
-and restoration checks before production approval.
+- Saving via `PATCH /api/v1/services/{uuid}` with base64-encoded
+  `docker_compose_raw` and `instant_deploy: false` removed exactly the three
+  definitions from Source and from the generated Deployable Compose in
+  Coolify. It retained the component rows and UUIDs, status exclusions,
+  domain settings, environment and storage bindings, and all four Docker
+  container IDs. The three Coolify components still reported exited, and
+  the server-side Compose file and all three exited Docker rows stayed in
+  place. Saving the original Source bytes through the same
+  endpoint restored both exports byte-for-byte, with the same component
+  and container identities. The restored Source and Deployable SHA-256
+  fingerprints were `369bffa2add0e0d57b0a6614e6292e74cf4fe38b6f5dccb3c048a8436f82d959`
+  and `4ed0759314da92b4ff050736012246ccfab84d14176931fe4d35cae4a7aeecad`.
+- Coolify's [service deployment action](https://github.com/coollabsio/coolify/blob/v4.4.7/app/Actions/Service/StartService.php),
+  dispatched with `instant_deploy: true`, used `--remove-orphans --force-recreate`.
+  It removed the three exited containers and replaced the HTTP container.
+  Restoring Source recovered both Compose exports. The subsequent deployment
+  recreated all four containers under new Docker IDs. The loopback probe
+  sampled eight failed requests during omission and twelve during rollback.
+  That measures interruption in the single-container fixture and leaves
+  production public traffic and PgBouncer behavior to the production gate.
+- A separate fixture trial removed only the three inspected exited Docker
+  IDs using non-forced `docker container rm`. The running service retained its
+  ID, health, and volume, with 17 successful loopback probes and zero
+  failures during the operation and save-only Source restore. Restoring
+  Source left the deleted runtime rows absent. Force recreation and orphan
+  reconciliation are unnecessary for a configuration round trip or for
+  removing those exact exited containers.
+
+The first production change requires separate owner approval for a **save-only
+omission** in `relay-staging` (`fjnzwomg8n42lztloo34just`). Before the write,
+privately export the exact Source and Deployable bytes and fingerprints.
+Inventory component UUIDs, exclusions, domains, environment and storage
+bindings, all running IDs and health, and the digest and readiness SHA of
+the public rolling web. Confirm the three image-only entries are still the
+only extras. Re-resolve the full Docker IDs in the target Compose project
+and verify workers 4, 5, and 6 match baseline prefixes `40b3033623eb`,
+`d0986dcf47bb`, and `0a7576cc946d`, respectively, and are still exited
+with code 0, unmounted, domainless, and excluded. Verify the three live
+provider-event consumers are healthy. Stop for drift before writing.
+
+Save the omission with `instant_deploy: false`. Read both exports back,
+confirm exactly those three omissions, and repeat the component, runtime,
+and public checks. Use the saved original Source as the revert point. If
+readback differs beyond the expected omissions, restore the original
+Source through a save-only PATCH and verify both byte hashes and the
+bindings. The strict release runtime gate still rejects the three old
+Docker rows after a save-only change. Any removal requires separate
+approval and another exact-ID, state, and mount check. The fixture
+demonstrated scoped Docker removal while retaining the Coolify component
+records. A config rollback cannot recreate deleted Docker IDs. A new
+production release still requires its reviewer and the guarded forward and
+rollback workflow above.
 
 ### Scoped transactional template rehearsals
 
