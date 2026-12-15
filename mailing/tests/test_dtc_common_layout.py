@@ -115,7 +115,11 @@ def test_common_layout_carries_the_approved_design_tokens():
     assert "font-size:16px" in html and "font-family:Arial" in html
     assert ".bd h1 { font-size: 22px;" in html
     # Desktop 32px inset, 20px on mobile.
-    assert "padding:20px 32px" in html and "padding-left: 20px !important" in html
+    assert "padding:20px 32px 16px" in html and "padding-left: 20px !important" in html
+    # Independent review: the 144px wordmark stays on mobile, in a tighter header.
+    assert ".logo { width: 132px" not in html
+    assert ".logo-h { padding-top: 16px !important; padding-bottom: 11px !important; }" in html
+    assert "font-size:16px;line-height:1.5;color:#24292f" in html
     # Official wordmarks: main as the image, white swapped in for dark, readable alt text.
     assert "logo_main@3x.png" in html and "logo_white@3x.png" in html
     # The page around the card follows the dark preference too (tall screens).
