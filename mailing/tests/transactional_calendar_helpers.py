@@ -24,6 +24,7 @@ from mailing.models import (
     TransactionalMessageStatus,
 )
 from mailing.services.auth import create_client_api_key
+from mailing.services.email_layouts import ensure_default_layouts
 from mailing.sqs import records_from_messages
 
 API_KEY = "calendar-test-key"
@@ -63,6 +64,7 @@ def api_client_record(organization):
         default_sender_id="newsletter",
         sender_emails=[{"id": "newsletter", "email": "newsletter@example.com"}],
     )
+    ensure_default_layouts()
     create_client_api_key(client=client, name="Calendar test", raw_api_key=API_KEY)
     return client
 

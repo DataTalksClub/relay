@@ -22,6 +22,7 @@ from mailing.models import (
 )
 from mailing.services.admin_auth import create_admin_api_key
 from mailing.services.auth import create_client_api_key
+from mailing.services.email_layouts import ensure_default_layouts
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -42,6 +43,7 @@ def api_client_record(organization):
         default_sender_id="newsletter",
         sender_emails=[{"id": "newsletter", "email": "newsletter@example.com"}],
     )
+    ensure_default_layouts()
     create_client_api_key(client=client, name="Tag welcome test", raw_api_key=API_KEY)
     return client
 

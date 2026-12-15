@@ -12,6 +12,8 @@ from mailing.models import (
     TransactionalMessageStatus,
 )
 from mailing.services.auth import create_client_api_key
+from mailing.services.email_layouts import ensure_default_layouts
+from mailing.services.transactional_markdown import wrap_email_html
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -32,6 +34,7 @@ def api_client_record(organization):
         default_sender_id="newsletter",
         sender_emails=[{"id": "newsletter", "email": "newsletter@example.com"}],
     )
+    ensure_default_layouts()
     create_client_api_key(client=client, name="Transactional test", raw_api_key=API_KEY)
     return client
 
@@ -89,7 +92,9 @@ def test_dry_run_renders_inline_without_sending_or_persisting(client, template, 
 
     # Rendered email is returned inline.
     assert body["rendered"]["subject"] == "Verify Datamailer"
-    assert body["rendered"]["html_body"] == "<p>Verify at https://example.com/verify/token</p>"
+    assert body["rendered"]["html_body"] == wrap_email_html(
+        "Verify Datamailer", "<p>Verify at https://example.com/verify/token</p>", client=template.client, sender_id="newsletter"
+    )
     assert body["rendered"]["text_body"] == "Verify at https://example.com/verify/token"
     assert body["would_deliver"] is True
     assert body["delivery_decision"] == {"allowed": True, "reason": ""}

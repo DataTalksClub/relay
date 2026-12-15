@@ -38,6 +38,8 @@ from mailing.queue_contracts import validate_transactional_email_message
 from mailing.services.auth import create_client_api_key
 from mailing.services.client_callbacks import process_due_client_callbacks
 from mailing.services.cmp_callbacks import process_due_cmp_callbacks
+from mailing.services.email_layouts import ensure_default_layouts
+from mailing.services.transactional_markdown import wrap_email_html
 from mailing.tests.callback_helpers import create_callback_endpoint, install_fake_opener
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -59,6 +61,7 @@ def api_client_record(organization):
         default_sender_id="newsletter",
         sender_emails=[{"id": "newsletter", "email": "newsletter@example.com"}],
     )
+    ensure_default_layouts()
     create_client_api_key(client=client, name="Transactional test", raw_api_key=API_KEY)
     return client
 
@@ -386,7 +389,9 @@ def test_transactional_send_creates_message_event_and_contract_queue_payload(
     assert message.template == template
     assert message.template_key == template.key
     assert message.subject == "Verify Datamailer"
-    assert message.html_body == "<p>Verify at https://example.com/verify/token</p>"
+    assert message.html_body == wrap_email_html(
+        "Verify Datamailer", "<p>Verify at https://example.com/verify/token</p>", client=template.client, sender_id="newsletter"
+    )
     assert message.text_body == "Verify at https://example.com/verify/token"
     assert message.context["verification_url"] == "https://example.com/verify/token"
     assert message.metadata == {
