@@ -385,6 +385,47 @@ def test_common_layout_carries_the_approved_design_tokens():
         assert painted not in html
 
 
+@pytest.mark.browser
+def test_common_layout_preserves_button_and_link_contrast_in_dark_mode(org):
+    playwright = pytest.importorskip("playwright.sync_api")
+    client = make_client(org, "dtc-website")
+    install_layout(client, "dtc-website")
+    template = make_template(
+        client,
+        "event-stream-calendar-update",
+        markdown_body=(
+            '<table role="presentation"><tr><td class="btn-td" bgcolor="#315f8f" style="background-color:#315f8f">'
+            '<a class="btn-a" href="{{ stream_url }}" style="color:#ffffff">Watch on YouTube</a></td></tr></table>\n\n'
+            '<table role="presentation"><tr><td bgcolor="#0a0a0a" style="background-color:#0a0a0a">'
+            '<a href="{{ legacy_url }}" style="color:#ffffff">Legacy CTA</a></td></tr></table>\n\n'
+            "[Event page]({{ event_url }})"
+        ),
+    )
+    urls = {
+        "stream_url": "https://example.com/stream",
+        "legacy_url": "https://example.com/legacy",
+        "event_url": "https://example.com/event",
+    }
+    html = render_source_message_fields(draft_render_source(template), urls)["html_body"]
+    with playwright.sync_playwright() as browser_api, browser_api.chromium.launch() as browser:
+        page = browser.new_page(viewport={"width": 360, "height": 844}, color_scheme="dark")
+        page.route("**/*", lambda route: route.abort())
+        page.set_content(html)
+        for label, url in (("Watch on YouTube", urls["stream_url"]), ("Legacy CTA", urls["legacy_url"])):
+            link = page.get_by_role("link", name=label)
+            assert link.get_attribute("href") == url
+            assert link.evaluate("""anchor => [
+                getComputedStyle(anchor).color,
+                getComputedStyle(anchor).backgroundColor,
+                getComputedStyle(anchor.closest('td')).backgroundColor
+            ]""") == ["rgb(13, 17, 23)", "rgb(88, 166, 255)", "rgb(88, 166, 255)"]
+        event_link = page.get_by_role("link", name="Event page")
+        assert event_link.get_attribute("href") == urls["event_url"]
+        assert event_link.evaluate("link => getComputedStyle(link).color") == "rgb(88, 166, 255)"
+        assert event_link.evaluate("link => getComputedStyle(link).textDecorationLine") == "underline"
+    assert _contrast(_rgb("#0d1117"), _rgb("#58a6ff")) >= 4.5
+
+
 def test_common_layout_uses_only_the_keys_every_deployed_render_provides():
     """The stored row renders the same on any image: no new context key is needed."""
     used = set(re.findall(r"{{\s*([a-z_]+)", DTC_COMMON_LAYOUT_HTML))
