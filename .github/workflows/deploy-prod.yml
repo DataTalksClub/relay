@@ -71,9 +71,7 @@ jobs:
             echo "Production promotion runs only from main." >&2
             exit 1
           fi
-          # Candidates: recent successful deploy-dev runs on main, newest first.
-          runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy-dev.yml/runs?branch=main&status=success&per_page=20" --jq '[.workflow_runs[] | {id, head_sha}]')"
-          if [[ -n "$DEV_RUN_INPUT" ]]; then
+          if [[ -n "${DEV_RUN_INPUT:-}" ]]; then
             [[ "$DEV_RUN_INPUT" =~ ^[0-9]+$ && -n "$IMAGE_TAG_INPUT" ]] || {
               echo "dev_run_id requires a numeric run ID and explicit image_tag." >&2
               exit 1
@@ -84,6 +82,9 @@ jobs:
                 select(.workflow_id == $workflow and .head_branch == "main" and .conclusion == "success")
                 | [{id, head_sha}]
               ')"
+          else
+            # Recent successful deploy-dev runs on main, newest first.
+            runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy-dev.yml/runs?branch=main&status=success&per_page=20" --jq '[.workflow_runs[] | {id, head_sha}]')"
           fi
           if [[ -n "$IMAGE_TAG_INPUT" ]]; then
             if ! [[ "$IMAGE_TAG_INPUT" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{7}$ ]]; then
