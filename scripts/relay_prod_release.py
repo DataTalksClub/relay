@@ -188,8 +188,12 @@ def promote():
             }.items()
         ]})
     rendered = yaml.safe_dump(wanted, sort_keys=False)
-    call_coolify("PATCH", service_path, {"docker_compose_raw": base64.b64encode(rendered.encode()).decode()})
-    call_coolify("POST", f"/api/v1/deploy?uuid={uuid}&force=true")
+    # Queue the deployment after saving the verified Compose. The separate
+    # deploy endpoint waits for the service start and can time out mid-rollout.
+    call_coolify("PATCH", service_path, {
+        "docker_compose_raw": base64.b64encode(rendered.encode()).decode(),
+        "instant_deploy": True,
+    })
     print(f"Queued {image_ref}:{image_tag} ({digests['web']}) for production; retained sidecars={retain}")
 
 

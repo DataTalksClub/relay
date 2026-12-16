@@ -58,6 +58,7 @@ def test_normal_path_forwards_then_rolls_back_with_guard_and_digest(tmp_path, mo
         if method == "GET":
             return {"docker_registry_image_name": REPOSITORY}
         if method == "PATCH" and "/services/" in path:
+            assert payload["instant_deploy"] is True
             live = yaml.safe_load(base64.b64decode(payload["docker_compose_raw"]))
         return {}
 
@@ -67,7 +68,7 @@ def test_normal_path_forwards_then_rolls_back_with_guard_and_digest(tmp_path, mo
     monkeypatch.setattr(release, "call_coolify", coolify)
     monkeypatch.setattr(release, "registry_digests", digests)
     release.promote()
-    assert calls[-1] == ("POST", "/api/v1/deploy?uuid=test-service&force=true")
+    assert calls[-1] == ("PATCH", "/api/v1/services/test-service")
     forward = live
     monitor = forward["services"][release.MONITOR]
     assert monitor["entrypoint"] == ["/bin/sh"]
@@ -100,7 +101,6 @@ def test_normal_path_forwards_then_rolls_back_with_guard_and_digest(tmp_path, mo
     assert calls == [
         ("GET", "/api/v1/services/test-service"),
         ("PATCH", "/api/v1/services/test-service"),
-        ("POST", "/api/v1/deploy?uuid=test-service&force=true"),
     ]
     assert live["services"].keys() == forward["services"].keys()
     assert live["networks"] == forward["networks"]
