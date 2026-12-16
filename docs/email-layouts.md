@@ -82,10 +82,8 @@ template through the corresponding Relay CLI commands.
 
 ### Known gaps
 
-- `dtc-courses/application-approved` and `application-rejected` carry their own
-  page shell, so they keep their current look. Re-author them as body
-  fragments (same copy) and they render inside the common design with no code
-  change.
+- `dtc-courses/application-approved` and `application-rejected` use the common
+  layout after publication as HTML body fragments through the Relay CLI.
 - `dtc-courses/cli-message-html`, `cli-message` and `academy-email` are
   passthroughs; the caller supplies the whole page.
 - The website's button markup changed from black to the design's blue in
