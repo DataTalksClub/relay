@@ -103,7 +103,9 @@ def call_coolify(method, path, payload=None):
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
+    # Coolify regenerates the full service Compose synchronously on update.
+    timeout = 180 if method == "PATCH" and path.startswith("/api/v1/services/") else 30
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read() or b"{}")
 
 
