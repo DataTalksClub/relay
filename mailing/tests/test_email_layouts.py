@@ -7,6 +7,7 @@ from mailing.models import Client, EmailLayout, EmailTemplate, Organization
 from mailing.services.api_errors import ApiValidationError
 from mailing.services.auth import create_client_api_key
 from mailing.services.email_layouts import (
+    DTC_COMMON_LAYOUT_CLIENTS,
     DTC_LEGACY_LAYOUT_CLIENTS,
     MissingEmailLayout,
     default_layouts,
@@ -214,6 +215,33 @@ def test_ensure_default_layouts_creates_distinct_shells(org):
     assert brands["dtc-website"] == "DataTalks.Club"
     assert shells["dtc-website"] == default_layouts()["dtc-website"]["layout_html"]
     assert "logo_main_on_white@3x.png" in shells["dtc-website"]
+
+
+@pytest.mark.parametrize("slug", sorted(DTC_COMMON_LAYOUT_CLIENTS))
+def test_deploy_defaults_preserve_cli_layout_edits(org, client, slug):
+    site, raw_key = make_client(org, slug, "DTC site")
+    assert ensure_default_layouts() == (1, 0)
+    payload = {
+        "brand_name": "DataTalks.Club",
+        "website_url": "https://example.com/",
+        "logo_url": "https://example.com/wordmark.png",
+        "layout_html": '<main><img src="{{ brand_logo_url }}" alt="{{ brand_name }}">{{ body_html }}</main>',
+    }
+    response = client.put(
+        reverse("mailing:api_email_layouts"),
+        data=payload,
+        content_type="application/json",
+        HTTP_AUTHORIZATION=f"Bearer {raw_key}",
+    )
+    assert response.status_code == 200, response.json()
+
+    assert ensure_default_layouts() == (0, 0)
+    layout, _ = get_layout_for_client(site)
+    for field, value in payload.items():
+        assert getattr(layout, field) == value
+    html, _ = render_with_layout(client=site, subject="Hi", body_html="<p>Example</p>")
+    assert "https://example.com/wordmark.png" in html
+    assert "<p>Example</p>" in html
 
 
 def test_aisl_layout_is_ported_pre_relay_base_not_invented():

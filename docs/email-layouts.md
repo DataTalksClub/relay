@@ -55,27 +55,30 @@ approved height.
 A row's `logo_url` wins over the layout's own default, and
 `default_layouts()` stores `DTC_LOGO_MAIN_URL` there. A publication that
 moves the default image must move the row's `logo_url` with it
-(`set_email_layout --logo-url`), or the row keeps serving the old file.
+(`relay layout --logo`), or the row keeps serving the old file.
 
-### Rolling out
+### Editing the shared layout
 
-`ensure_default_layouts()` (run by `db_preflight` on every deploy) brings the
-rows of listed clients in step with the file. To publish before a deploy, run
-the management command against the image with the file:
+For the common DataTalks.Club layout clients, deployment seeds a default only
+when a layout row is missing. The existing row is the published layout, and
+its contents survive later deployments. The repository HTML is the starter
+layout for new rows.
+
+Use the Relay CLI with the intended client's scoped connection. Export the
+current layout before editing. Set the brand, website and logo along with the
+HTML, as the CLI saves the complete layout. Repeat for the intended clients.
 
 ```bash
-python manage.py set_email_layout --client dtc-website \
-  --brand-name "DataTalks.Club" --website-url https://datatalks.club \
-  --logo-url https://datatalks.club/docs/assets/images/brand-assets/png/logo_main@3x.png \
-  --layout-file mailing/email_layouts/dtc_common.html
+relay layout --json
+relay layout --set-file path/to/layout.html \
+  --brand "DataTalks.Club" --website https://datatalks.club \
+  --logo "$DTC_WORDMARK_URL"
 ```
 
-Record the `layout_html` hash of every row before and after; only the listed
-clients' rows may change.
-
-A deploy does the same in reverse: `db_preflight` re-syncs the rows to the
-image's layout file. Promote only an image built from a commit that carries
-the published layout, or the rows go back to what that image has.
+Read back each updated layout with `relay layout --json` and preview a
+representative template before relying on the change. Layout edits take effect
+on the saved row. For an individual message, edit and publish the versioned
+template through the corresponding Relay CLI commands.
 
 ### Known gaps
 
@@ -99,12 +102,5 @@ the published layout, or the rows go back to what that image has.
 
 ### Recovery
 
-The previous row content is the ported pre-Relay shell still returned by
-`default_layouts()` for `DTC_LEGACY_LAYOUT_CLIENTS`. To roll back one client
-while the old image is still deployed, publish that shell with
-`set_email_layout --layout-file <file containing it>`. On an image with this
-change, rolling back means reverting the commit: the next `db_preflight`
-restores the rows. To go back to the layout before the backed wordmark,
-publish `mailing/email_layouts/dtc_common.html` at `5c74699` with
-`--logo-url` set to the `0c56b36` `logo_main@3x.png` URL; that brings back
-the wordmark the Gmail apps could not read.
+Restore the exported HTML and brand fields with the same `relay layout`
+command. The next send reads the restored row.

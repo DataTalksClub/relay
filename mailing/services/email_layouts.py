@@ -478,12 +478,13 @@ def get_layout_for_client(client, sender_id=""):
 
 
 def ensure_default_layouts(*, sender_id=""):
-    """Create missing default layouts for known clients; update brand shell.
+    """Create known defaults and refresh legacy brand shells.
 
     Matches clients by slug (org-agnostic) so DEV seed slugs
     (``asl-platform``) and prod slugs (``aisl-website``) both resolve.
-    Never deletes rows, never touches sender overrides unless asked.
-    Returns (created, updated).
+    Existing common DTC layouts are managed through the layout API and
+    survive deployment. Never deletes rows or touches sender overrides
+    unless asked. Returns (created, updated).
     """
     from mailing.models import Client  # noqa: PLC0415
 
@@ -512,17 +513,19 @@ def ensure_default_layouts(*, sender_id=""):
         )
         if was_created:
             created += 1
-        else:
-            changed = False
-            for field in ("brand_name", "website_url", "logo_url", "layout_html"):
-                want = spec.get(field, "") if field != "layout_html" else spec["layout_html"]
-                if getattr(layout, field) != want:
-                    setattr(layout, field, want)
-                    changed = True
-            if changed:
-                # Brand shells evolve with the site look; keep stored rows in step.
-                layout.save(update_fields=["brand_name", "website_url", "logo_url", "layout_html", "updated_at"])
-                updated += 1
+            continue
+        if client.slug in DTC_COMMON_LAYOUT_CLIENTS:
+            continue
+        changed = False
+        for field in ("brand_name", "website_url", "logo_url", "layout_html"):
+            want = spec.get(field, "") if field != "layout_html" else spec["layout_html"]
+            if getattr(layout, field) != want:
+                setattr(layout, field, want)
+                changed = True
+        if changed:
+            # Brand shells evolve with the site look; keep stored rows in step.
+            layout.save(update_fields=["brand_name", "website_url", "logo_url", "layout_html", "updated_at"])
+            updated += 1
     return created, updated
 
 
