@@ -47,6 +47,10 @@ permissions:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: datatalksclub/relay
+  # The first commit whose db_preflight validates email layouts instead of
+  # rewriting them from packaged defaults (Hub 40d4eb7b). An image built before
+  # it would overwrite layouts published through the Relay CLI.
+  READ_ONLY_LAYOUTS_SHA: f0468ef167491a1a7a4c7ee55d27499d1a254269
 
 jobs:
   select:
@@ -132,6 +136,15 @@ jobs:
             fi
           fi
           read -r tag sha run_id <<< "$line"
+          # Email layouts are CLI-owned. A release built before
+          # READ_ONLY_LAYOUTS_SHA ships a preflight that rewrites every layout
+          # row. The host runner rejects such an image; refuse it here too,
+          # before the production environment is asked to approve anything.
+          relation="$(gh api "repos/$GITHUB_REPOSITORY}/compare/${READ_ONLY_LAYOUTS_SHA}...${sha}" --jq .status)"
+          if [[ "$relation" != "ahead" && "$relation" != "identical" ]]; then
+            echo "image_tag $tag (${sha:0:7}) predates CLI-owned email layouts; its preflight overwrites published layouts. Promote ${READ_ONLY_LAYOUTS_SHA:0:7} or a later release." >&2
+            exit 1
+          fi
           {
             echo "image_tag=$tag"
             echo "source_sha=$sha"
