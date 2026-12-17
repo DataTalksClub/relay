@@ -122,6 +122,8 @@ relay operator stats list
 relay operator archive export --resource-name contacts --offset 0 --limit 200
 relay operator subscriptions delete --client-id 2 --ids 101,102          # dry run
 relay operator subscriptions delete --client-id 2 --ids 101,102 --confirm
+relay operator contacts erase-suppression-orphan --data-file orphan.json                    # dry run
+relay operator contacts erase-suppression-orphan --data-file orphan.json --id 41 --confirm
 ```
 
 `relay operator` actions use a Relay admin API key. Campaign queueing requires
@@ -132,7 +134,11 @@ queues the welcome template server-side, so no per-recipient send loop is
 needed; it requires `--confirm` and a `--data-file` body. `subscriptions delete` is a dry run unless `--confirm` is
 given: it lists the rows (id, audience, client, status, verified_at; never
 emails) and deletes nothing. See "Delete subscription rows by id" in
-[`docs/admin-api.md`](../docs/admin-api.md). `relay api METHOD /api/...` is available for API
+[`docs/admin-api.md`](../docs/admin-api.md). `contacts erase-suppression-orphan` deletes one
+contact that records only a suppression, such as a global unsubscribe with no client relationship, which
+scoped `contacts erase` reports as `erased: false`. Use it only after explicit owner approval. It is a dry
+run unless `--confirm` and the dry run's `--id` are given. See "Erase one suppression-only orphan contact"
+in [`docs/admin-api.md`](../docs/admin-api.md). `relay api METHOD /api/...` is available for API
 operations that do not yet have a dedicated command. Current UI/API/CLI gaps
 are tracked in [`docs/relay-cli-coverage.md`](../docs/relay-cli-coverage.md).
 

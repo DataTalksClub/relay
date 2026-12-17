@@ -62,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_operator = sub.add_parser("operator", help="Run a supported Relay operator action through the admin API.")
     _add_connection_args(p_operator)
     p_operator.add_argument("resource", choices=("campaigns", "contacts", "subscriptions", "templates", "lists", "newsletters", "messages", "stats", "complaints", "archive", "schedules", "jobs", "dead-letters", "events"))
-    p_operator.add_argument("action", choices=("list", "show", "create", "edit", "delete", "stats", "queue", "cancel", "pause", "resume", "stop", "recipients", "recipient-retry", "assume-sent", "unknown-recipients", "unknown-resend", "state", "subscriptions", "tag-add", "tag-remove", "tag-welcome", "preferences", "erase", "history", "validation", "suppression", "verification", "import", "import-show", "csv-export", "csv-import", "overview", "workers", "tags", "tag-create", "tag-edit", "recipient-list", "recipient-list-upsert", "members", "member-upsert", "member-remove", "members-upsert", "members-reconcile", "list-send", "retry", "bulk-retry", "versions", "publish", "block-types", "block-add", "block-show", "block-edit", "block-delete", "preview", "test-send", "export"))
+    p_operator.add_argument("action", choices=("list", "show", "create", "edit", "delete", "stats", "queue", "cancel", "pause", "resume", "stop", "recipients", "recipient-retry", "assume-sent", "unknown-recipients", "unknown-resend", "state", "subscriptions", "tag-add", "tag-remove", "tag-welcome", "preferences", "erase", "erase-suppression-orphan", "history", "validation", "suppression", "verification", "import", "import-show", "csv-export", "csv-import", "overview", "workers", "tags", "tag-create", "tag-edit", "recipient-list", "recipient-list-upsert", "members", "member-upsert", "member-remove", "members-upsert", "members-reconcile", "list-send", "retry", "bulk-retry", "versions", "publish", "block-types", "block-add", "block-show", "block-edit", "block-delete", "preview", "test-send", "export"))
     p_operator.add_argument("--id", type=int, help="Record id for show or an action.")
     p_operator.add_argument("--ids", help="Comma-separated record ids, e.g. for `subscriptions delete`.")
     p_operator.add_argument("--uuid", help="UUID of a schedule, job, or dead letter for show/retry actions.")
@@ -425,6 +425,22 @@ def cmd_operator(args) -> int:
             method = "POST"
             if not args.confirm:
                 raise ApiError("Tag welcome send can send email. Repeat with --confirm.")
+        elif action == "erase-suppression-orphan" and resource == "contacts":
+            # Operator-only: deletes one contact that only records a suppression
+            # (for example a global unsubscribe with no client relationship).
+            # Dry run unless --confirm; --confirm also needs the --id from it.
+            if not payload or not payload.get("email") or not payload.get("reason"):
+                raise ApiError('Suppression orphan erasure requires --data-file with "email" and "reason".')
+            if {"confirm", "dry_run", "contact_id"} & set(payload):
+                raise ApiError("Pass --confirm and --id as flags, not in the JSON body.")
+            path = "/api/admin/contacts/erase-suppression-orphan"
+            method = "POST"
+            if args.confirm:
+                if not args.id:
+                    raise ApiError("Erasing a suppression orphan requires --id with the contact_id from the dry run.")
+                payload = {**payload, "contact_id": args.id, "confirm": True}
+            else:
+                payload = {**payload, "dry_run": True}
         elif action in {"preferences", "erase"} and args.client_id:
             path = f"/api/admin/clients/{args.client_id}/contacts/{action}"
             method = "PUT" if action == "preferences" else "POST"

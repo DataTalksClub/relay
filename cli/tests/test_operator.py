@@ -1,3 +1,4 @@
+import json
 from unittest.mock import patch
 
 from datamailer_cli import cli
@@ -358,3 +359,45 @@ def test_contacts_tag_welcome_posts_to_admin_scoped_endpoint(tmp_path):
         },
         query=None,
     )
+
+
+def _orphan_request(tmp_path, body=None):
+    path = tmp_path / f"orphan-{len(list(tmp_path.iterdir()))}.json"
+    path.write_text(json.dumps(body or {"email": "orphan@example.invalid", "reason": "case approval"}))
+    return str(path)
+
+
+def test_suppression_orphan_erase_is_a_dry_run_without_confirm(tmp_path):
+    with patch("datamailer_cli.api.DatamailerClient.request", return_value=(200, {"eligible": True})) as request:
+        assert cli.main(["operator", "contacts", "erase-suppression-orphan", "--data-file", _orphan_request(tmp_path), *CONN]) == 0
+    request.assert_called_once_with(
+        "POST", "/api/admin/contacts/erase-suppression-orphan",
+        payload={"email": "orphan@example.invalid", "reason": "case approval", "dry_run": True}, query=None,
+    )
+
+
+def test_suppression_orphan_erase_confirm_sends_the_dry_run_contact_id(tmp_path):
+    with patch("datamailer_cli.api.DatamailerClient.request", return_value=(200, {"erased": True})) as request:
+        assert cli.main([
+            "operator", "contacts", "erase-suppression-orphan", "--data-file", _orphan_request(tmp_path),
+            "--id", "41", "--confirm", *CONN,
+        ]) == 0
+    request.assert_called_once_with(
+        "POST", "/api/admin/contacts/erase-suppression-orphan",
+        payload={"email": "orphan@example.invalid", "reason": "case approval", "contact_id": 41, "confirm": True},
+        query=None,
+    )
+
+
+def test_suppression_orphan_erase_refuses_incomplete_requests_before_calling_api(tmp_path, capsys):
+    cases = [
+        ["--confirm"],  # missing --id
+        ["--data-file", _orphan_request(tmp_path, {"email": "orphan@example.invalid"})],
+        ["--data-file", _orphan_request(tmp_path, {"email": "o@example.invalid", "reason": "r", "confirm": True})],
+    ]
+    for extra in cases:
+        args = extra if "--data-file" in extra else ["--data-file", _orphan_request(tmp_path), *extra]
+        with patch("datamailer_cli.api.DatamailerClient.request") as request:
+            assert cli.main(["operator", "contacts", "erase-suppression-orphan", *args, *CONN]) == 1
+        request.assert_not_called()
+    assert "--id" in capsys.readouterr().err

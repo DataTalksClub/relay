@@ -78,3 +78,26 @@ and free-form content or shared correspondence as unresolved. These require
 source-specific selection, disposition and independent verification before
 real processing. Relay's existing scoped subscriber erasure command has its
 own contract.
+
+## Suppression and the no-readd state
+
+Scoped erasure never removes a contact's suppression. A contact that holds
+only a global unsubscribe, with no client relationship, stays in place and
+keeps the address unmailable. Removing that row needs an explicit privacy
+owner decision and the operator endpoint described in "Erase one
+suppression-only orphan contact" in [`admin-api.md`](admin-api.md).
+
+`--synthetic-check` also runs that operator path against a separate private
+SQLite case with synthetic addresses. It proves the following:
+
+- A dry run comes first.
+- A confirm without the matching contact id, or for a near-miss address, is
+  refused.
+- A suppressed contact that still has a subscription is refused, and its
+  suppression is preserved.
+- Exactly one row is deleted, and the address is verified absent.
+- No other row changes and no subscription is created.
+- Every attempt is audited.
+
+The `suppressionOrphan` object in the output reports these as flags and counts
+only.

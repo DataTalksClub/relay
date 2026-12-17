@@ -36,6 +36,10 @@ def test_synthetic_check_returns_only_sanitized_evidence(django_db_blocker):
     assert result["coverage"]["status"] == "partial"
     assert SUBJECT not in json.dumps(result)
     assert RESTRICTED_MARKER not in json.dumps(result)
+    orphan = result["suppressionOrphan"]
+    assert orphan["rowsDeleted"] == 1 and orphan["verifiedAbsent"] and orphan["subscriptionsCreated"] == 0
+    assert orphan["refusedRelatedContact"] and orphan["relatedSuppressionPreserved"] and orphan["auditEntries"] == 6
+    assert "example.test" not in json.dumps(result)
 
 
 def test_refuses_real_subject_and_requires_explicit_retention_before_creating_directory(tmp_path):

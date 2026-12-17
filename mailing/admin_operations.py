@@ -45,6 +45,7 @@ from mailing.services.operator_ui import (
     dashboard_context,
     parse_contact_explorer_filters,
 )
+from mailing.services.suppression_orphan import OrphanEraseInvalid, erase_suppression_orphan
 from mailing.services.worker_status import worker_status_payload
 
 # Explicit read projections keep credentials and signing/tracking tokens out of
@@ -498,6 +499,42 @@ def subscriptions_delete(request, client_id):
         status = 409 if exc.code == "ids_not_deletable" else 400
         raise ApiError(exc.code, status, fields=exc.fields) from None
     return JsonResponse(result)
+
+
+@admin_endpoint(["POST"])
+def contact_erase_suppression_orphan(request):
+    """Delete one suppression-only orphan contact after an explicit owner decision.
+
+    Body: ``{"email": str, "reason": str, "dry_run": true}`` previews and
+    returns the ``contact_id``; ``{"email", "reason", "contact_id", "confirm":
+    true}`` deletes exactly that one contact row. Admin keys only: client keys
+    never reach this route. Refusals return 409 and are audited like
+    successes; responses and audit entries never contain the address.
+    """
+    data = body(request, {"email", "reason", "contact_id", "confirm", "dry_run"})
+    for flag in ("confirm", "dry_run"):
+        if flag in data and type(data[flag]) is not bool:
+            raise ApiError("validation_error", fields={flag: "must_be_boolean"})
+    confirm = data.get("confirm", False)
+    dry_run = data.get("dry_run", not confirm)
+    if confirm and dry_run:
+        raise ApiError("validation_error", fields={"dry_run": "conflicts_with_confirm"})
+    if not confirm and not dry_run:
+        raise ApiError("confirm_required", fields={"confirm": "required_to_erase"})
+    try:
+        report = erase_suppression_orphan(
+            email=data.get("email"),
+            reason=data.get("reason"),
+            confirm=confirm,
+            contact_id=data.get("contact_id"),
+            actor=request.admin_key.user,
+            audit_metadata={"admin_key_id": request.admin_key.id},
+        )
+    except OrphanEraseInvalid as exc:
+        raise ApiError("validation_error", fields=exc.fields) from None
+    # A refused confirm is a conflict; the audit entry above still commits.
+    status_code = 409 if confirm and report["refusal"] else 200
+    return JsonResponse(report, status=status_code)
 
 
 @admin_endpoint(["GET"])

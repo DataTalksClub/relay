@@ -129,6 +129,7 @@ IDs rather than the browser's selected-client session. Presentation concerns
 | Contact verification, validation and suppression | POST `contacts/{id}/state`, using `ContactStateForm` fields |
 | Contact subscription updates | POST `clients/{id}/contacts/{contact_id}/subscriptions`, using operator form fields |
 | Delete subscription rows by id (dry run by default) | POST `clients/{id}/subscriptions/delete`, with `ids` and `confirm` |
+| Erase one suppression-only orphan contact (dry run by default) | POST `contacts/erase-suppression-orphan`, with `email`, `reason`, `contact_id` and `confirm` |
 | Add contact tag, including creating a new tag | POST `clients/{id}/contacts/{contact_id}/tags/add`, using operator form fields |
 | Remove contact tag | POST `clients/{id}/contacts/{contact_id}/tags/remove`, with `tag_id` |
 | Mailchimp tag mappings | GET/PUT `clients/{id}/client/mailchimp/tag-mappings` |
@@ -179,6 +180,65 @@ CLI:
 ```bash
 relay operator subscriptions delete --client-id 2 --ids 101,102            # dry run
 relay operator subscriptions delete --client-id 2 --ids 101,102 --confirm  # delete
+```
+
+## Erase one suppression-only orphan contact
+
+A global unsubscribe (`POST /api/subscriptions/unsubscribe` with
+`"scope": "global"`) creates or updates a contact and sets
+`global_unsubscribed_at` without linking it to any client. Scoped erasure
+(`POST /api/contacts/erase` and `clients/{id}/contacts/erase`) returns
+`erased: false` for that contact by design. The row is the suppression that
+keeps Relay from mailing the address again, and ordinary erasure preserves it.
+
+Use this endpoint only when the privacy owner has explicitly approved removing
+that suppression for one address. Removing it lets a later signup or import
+add the address again.
+
+POST `contacts/erase-suppression-orphan`
+
+```json
+{"email": "person@example.com", "reason": "case 0efd037c owner approval", "dry_run": true}
+{"email": "person@example.com", "reason": "case 0efd037c owner approval", "contact_id": 41, "confirm": true}
+```
+
+- Admin API keys only. Client keys get `401` and the route is not exposed
+  under `/api/`.
+- `email`: exactly one address, matched exactly against the stored
+  normalized address (trimmed and case-folded). It must not contain wildcards,
+  lists or brackets. `reason` is required, is at most 500 characters and must
+  not contain the address.
+- A dry run is the default. It returns `eligible`, `contact_id`, the
+  `suppression` fields that are set, and non-zero `related` and `unlinked`
+  counts. `confirm: true` also requires the `contact_id` from the dry run.
+- The contact is eligible only if it carries a suppression mark
+  (`global_unsubscribed_at`, `hard_bounced_at` or `complained_at`), no row in
+  any table references it, and no campaign recipient, transactional message,
+  list member, send fingerprint, dedupe override, newsletter test send or
+  blocked-sender row holds the address. Contacts with relationships go
+  through scoped erasure instead.
+- Guards: the contact row is locked before it is assessed. The delete must
+  remove exactly one row (`mailing.Contact`), and the address must be absent
+  afterwards. Otherwise the delete is rolled back and the endpoint refuses
+  with `delete_count_mismatch`. The endpoint never creates contacts or
+  subscriptions, and `subscriptions_created` is always `0`.
+- A refused confirm returns `409` with `refusal`. The possible values are
+  `not_found`, `not_suppressed`, `has_related_rows`,
+  `address_in_unlinked_rows`, `contact_mismatch` and `delete_count_mismatch`.
+  A successful confirm returns `erased: true`, `rows_deleted: 1` and
+  `verified_absent: true`.
+- Audit: every dry run, refusal and erase writes an `OperatorAudit` row
+  (`contact.erase_suppression_orphan.dry_run` or
+  `contact.erase_suppression_orphan`) on `contact:{id}`, or on `contact:0`
+  when nothing matched. The row records the actor, `admin_key_id`, `reason`
+  and the outcome. Responses and audit rows never contain the address.
+  Malformed requests (`400`) change nothing and write nothing.
+
+CLI (`orphan.json` holds `email` and `reason` and stays out of logs):
+
+```bash
+relay operator contacts erase-suppression-orphan --data-file orphan.json                    # dry run
+relay operator contacts erase-suppression-orphan --data-file orphan.json --id 41 --confirm  # erase
 ```
 
 Read collections and `/{id}` detail endpoints are available for `contacts`,
