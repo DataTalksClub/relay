@@ -140,7 +140,7 @@ jobs:
           # READ_ONLY_LAYOUTS_SHA ships a preflight that rewrites every layout
           # row. The host runner rejects such an image; refuse it here too,
           # before the production environment is asked to approve anything.
-          relation="$(gh api "repos/$GITHUB_REPOSITORY}/compare/${READ_ONLY_LAYOUTS_SHA}...${sha}" --jq .status)"
+          relation="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${READ_ONLY_LAYOUTS_SHA}...${sha}" --jq .status)"
           if [[ "$relation" != "ahead" && "$relation" != "identical" ]]; then
             echo "image_tag $tag (${sha:0:7}) predates CLI-owned email layouts; its preflight overwrites published layouts. Promote ${READ_ONLY_LAYOUTS_SHA:0:7} or a later release." >&2
             exit 1
