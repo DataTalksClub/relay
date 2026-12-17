@@ -4,6 +4,12 @@ Prevents a Relay deploy from enabling or running fail-loud contracts
 (``MissingEmailLayout``, ``origin_not_configured``,
 ``webhook_signing_secret_not_configured``) while any active client lacks
 the required configuration.
+
+Read-only. It never writes a row: an ``EmailLayout`` is published by an
+operator (``relay layout --set-file``, Hub intake 40d4eb7b) and a missing one
+is reported with that command as its remediation. An earlier version created
+and refreshed layout rows here from packaged defaults on every deploy, which
+overwrote CLI-published layouts.
 """
 
 from dataclasses import dataclass
@@ -13,7 +19,6 @@ from django.core.management.base import CommandError
 from jobs.models import Job, Schedule
 from jobs.services import TASK_TYPE_WEBHOOK
 from mailing.models import Client, EmailLayout, EmailTemplate
-from mailing.services.email_layouts import ensure_default_layouts
 
 
 @dataclass(frozen=True)
@@ -77,7 +82,8 @@ def check_client_fail_loud_contracts() -> int:
 
     Returns the number of active clients checked. Raises
     :class:`ClientContractPreflightError` naming every violating client and
-    missing config if any contract would fail loudly at runtime.
+    missing config if any contract would fail loudly at runtime. Writes
+    nothing: a missing email layout is an operator task, never a deploy step.
     """
     clients = list(
         Client.objects.filter(is_active=True)
@@ -99,7 +105,11 @@ def check_client_fail_loud_contracts() -> int:
                         client_label=label,
                         config_name="email_layout",
                         error_code="layout_not_found",
-                        remediation=f"python manage.py set_email_layout {client.slug}{org_flag} ...",
+                        remediation=(
+                            f"relay layout --set-file <layout.html> --brand <brand> --website <url> "
+                            f"with a connection scoped to {label}, or python manage.py set_email_layout "
+                            f"{client.slug}{org_flag} --layout-file <layout.html> --brand-name <brand>"
+                        ),
                     )
                 )
 
@@ -133,11 +143,3 @@ def check_client_fail_loud_contracts() -> int:
         raise ClientContractPreflightError(violations)
     return len(clients)
 
-
-def remediate_and_check_client_contracts(*, remediate_layouts: bool = True) -> dict:
-    """Optionally provision known default layouts, then fail closed on any missing contract."""
-    created = updated = 0
-    if remediate_layouts:
-        created, updated = ensure_default_layouts()
-    checked = check_client_fail_loud_contracts()
-    return {"checked": checked, "layouts_created": created, "layouts_updated": updated}

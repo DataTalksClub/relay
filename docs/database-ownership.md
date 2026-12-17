@@ -131,6 +131,14 @@ It permits only immutable Relay release tags, uses a private temporary Docker
 configuration for registry login, and removes temporary credentials on exit.
 It never stops or restarts a container.
 
+Since Hub intake 40d4eb7b the runner also refuses an image whose `db_preflight`
+is not read-only for email layouts. After pulling the candidate it runs
+`manage.py db_preflight --help` with `--network none` and requires the
+`--layout-policy {read-only}` option; an image built before the change has no
+such option, and its preflight would rewrite every published `EmailLayout`
+row. It then passes `--layout-policy read-only` on the real preflight. Install
+this runner version before promoting any release that relies on the guard.
+
 The same restricted runner accepts `ENVIRONMENT inspect` for deployment
 verification. This read-only command returns the host observation time and
 the actual Docker container IDs, creation times, images and states for only

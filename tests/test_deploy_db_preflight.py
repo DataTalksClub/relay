@@ -7,9 +7,41 @@ import pytest
 import yaml
 
 from scripts.recover_dev_coolify_network import repair_compose
-from scripts.relay_db_preflight_host import run_preflight
+from scripts.relay_db_preflight_host import (
+    LAYOUT_POLICY_FLAG,
+    LAYOUT_POLICY_READ_ONLY,
+    require_read_only_layouts,
+    run_preflight,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
+# What `db_preflight --help` prints on an image that validates email layouts,
+# and on every image built before that (which rewrote layout rows on deploy).
+READ_ONLY_HELP = f"  {LAYOUT_POLICY_FLAG} {{{LAYOUT_POLICY_READ_ONLY}}}\n    Declare that this image only validates"
+LEGACY_HELP = (
+    "usage: manage.py db_preflight [-h] --expected-role EXPECTED_ROLE "
+    "--expected-database EXPECTED_DATABASE\n"
+)
+
+
+def fake_host(web, help_text):
+    """A host whose every command succeeds; the capability probe answers ``help_text``."""
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        if "inspect" in args:
+            return MagicMock(stdout=json.dumps([web]))
+        if "--help" in args:
+            assert args[args.index("--network") + 1] == "none", "the probe must have no database network"
+            return MagicMock(stdout=help_text)
+        if "run" in args:
+            env_file = Path(args[args.index("--env-file") + 1])
+            assert env_file.read_text().splitlines() == ["DATABASE_URL=private", "SECRET_KEY=private"]
+            assert env_file.stat().st_mode & 0o777 == 0o600
+        return MagicMock()
+
+    return run, calls
 
 
 def test_dev_and_prod_deploys_share_non_canceling_concurrency_group():
@@ -75,22 +107,55 @@ def test_dev_network_recovery_preserves_the_preflighted_image_and_configuration(
 def test_host_runs_candidate_with_only_db_config_and_no_startup_migration(tmp_path):
     web = {"NetworkSettings": {"Networks": {"coolify": {}}},
            "Config": {"Env": ["DATABASE_URL=private", "SECRET_KEY=private", "AWS_SECRET_ACCESS_KEY=excluded"]}}
-    calls = []
-
-    def run(args, **kwargs):
-        calls.append(args)
-        if "inspect" in args:
-            return MagicMock(stdout=json.dumps([web]))
-        if "run" in args:
-            env_file = Path(args[args.index("--env-file") + 1])
-            assert env_file.read_text().splitlines() == ["DATABASE_URL=private", "SECRET_KEY=private"]
-            assert env_file.stat().st_mode & 0o777 == 0o600
-        return MagicMock()
+    run, calls = fake_host(web, READ_ONLY_HELP)
 
     run_preflight("production 20261024-000000-abcdef0", {"username": "test", "token": "private"}, run=run)
-    assert calls[-1][-5:] == ["db_preflight", "--expected-role", "relay_app", "--expected-database", "relay"]
-    assert calls[-1][calls[-1].index("--entrypoint") + 1] == "python"
+
+    # The capability probe runs first, without the database network...
+    probe = next(c for c in calls if "--help" in c)
+    real = [c for c in calls if "run" in c and "--help" not in c]
+    assert calls.index(probe) < calls.index(real[0])
+    assert probe[probe.index("--entrypoint") + 1 :] == ["python", "ghcr.io/datatalksclub/relay:20261024-000000-abcdef0",
+                                                        "/app/manage.py", "db_preflight", "--help"]
+    # ...and the real preflight carries the read-only layout policy.
+    assert len(real) == 1
+    assert real[0][real[0].index("--network") + 1] == "coolify"
+    assert real[0][-7:] == ["db_preflight", "--expected-role", "relay_app", "--expected-database", "relay",
+                            LAYOUT_POLICY_FLAG, LAYOUT_POLICY_READ_ONLY]
+    assert real[0][real[0].index("--entrypoint") + 1] == "python"
     assert all("stop" not in c and "restart" not in c for c in calls)
+
+
+@pytest.mark.parametrize(
+    "help_text",
+    [
+        LEGACY_HELP,
+        "",
+        f"  {LAYOUT_POLICY_FLAG} {{seed}}\n",  # an image that offers to write layouts
+    ],
+)
+def test_host_rejects_a_candidate_whose_preflight_is_not_read_only_for_layouts(help_text, capsys):
+    """Incompatible rollback: an older image never reaches the database from the deploy driver."""
+    web = {"NetworkSettings": {"Networks": {"coolify": {}}},
+           "Config": {"Env": ["DATABASE_URL=private", "SECRET_KEY=private"]}}
+    run, calls = fake_host(web, help_text)
+
+    with pytest.raises(ValueError, match="predates CLI-owned email layouts"):
+        run_preflight("production 20261214-101131-59a2c04", {"username": "test", "token": "private"}, run=run)
+
+    runs = [c for c in calls if "run" in c and "--help" not in c]
+    assert runs == []  # no db_preflight, no migration, nothing with database access
+    assert all(c[c.index("--network") + 1] == "none" for c in calls if "--network" in c)
+    assert "Candidate DB preflight FAILED" not in capsys.readouterr().err  # the message is printed by __main__
+
+
+def test_capability_probe_requires_the_exact_policy():
+    docker = ["docker", "--config", "/tmp/x"]
+    run, _ = fake_host({"Networks": {}}, READ_ONLY_HELP)
+    require_read_only_layouts(run, docker, "image", Path("/tmp/migration.env"), ["private"])
+    partial = MagicMock(stdout=f"  {LAYOUT_POLICY_FLAG} {{seed, write}}")
+    with pytest.raises(ValueError, match="predates CLI-owned email layouts"):
+        require_read_only_layouts(lambda args, **kwargs: partial, docker, "image", Path("/tmp/migration.env"), [])
 
 
 @pytest.mark.parametrize("selection", ["production latest", "production x; rm -rf /", "other 20261024-000000-abcdef0"])
@@ -142,6 +207,8 @@ def test_docker_pull_retries_transient_errors_then_succeeds_with_redaction(trans
         nonlocal pull_attempts
         if "inspect" in args:
             return MagicMock(stdout=json.dumps([web]))
+        if "--help" in args:
+            return MagicMock(stdout=READ_ONLY_HELP)
         if "pull" in args:
             pull_attempts += 1
             if pull_attempts < 3:

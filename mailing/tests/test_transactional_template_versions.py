@@ -16,7 +16,7 @@ from mailing.models import (
 from mailing.queue_contracts import validate_transactional_email_message
 from mailing.services.admin_auth import create_admin_api_key
 from mailing.services.auth import create_client_api_key
-from mailing.services.email_layouts import default_layouts
+from mailing.tests.layout_starters import starter_layouts
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -38,7 +38,7 @@ def api_client_record(organization):
         sender_emails=[{"id": "newsletter", "email": "newsletter@example.com"}],
     )
     create_client_api_key(client=client, name="Transactional test", raw_api_key=API_KEY)
-    spec = default_layouts()["dtc-courses"]
+    spec = starter_layouts()["dtc-courses"]
     EmailLayout.objects.create(
         client=client,
         sender_id="",
@@ -669,7 +669,7 @@ def test_layout_context_opt_in_is_versioned_and_matches_preview_and_dry_run(
     markdown_template,
 ):
     layout = EmailLayout.objects.get(client=api_client_record, sender_id="")
-    layout.layout_html = default_layouts()["aisl"]["layout_html"]
+    layout.layout_html = starter_layouts()["aisl"]["layout_html"]
     layout.brand_name = "AI Shipping Labs"
     layout.save(update_fields=["layout_html", "brand_name", "updated_at"])
     markdown_template.markdown_layout_context = True

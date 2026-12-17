@@ -1,7 +1,9 @@
 import io
 import re
+from pathlib import Path
 
 import pytest
+from django.conf import settings
 from django.core.management import call_command
 from django.test import override_settings
 from django.utils import timezone
@@ -25,6 +27,12 @@ from mailing.services.campaigns import _candidate_contacts
 pytestmark = pytest.mark.django_db(transaction=True)
 
 PDF = b"%PDF-1.4 test kit"
+# The lead client's email layout is operator-published: a first run needs a file.
+LAYOUT_ARGS = {
+    "layout_file": str(Path(settings.BASE_DIR) / "mailing" / "email_layouts" / "dtc_common.html"),
+    "brand_name": "DataTalks.Club",
+    "website_url": "https://datatalks.club",
+}
 
 
 @pytest.fixture
@@ -37,7 +45,7 @@ def enqueued(monkeypatch):
 @pytest.fixture
 def event():
     Organization.objects.create(name="DataTalks.Club", slug="datatalksclub")
-    call_command("provision_lead_capture", stdout=io.StringIO())
+    call_command("provision_lead_capture", stdout=io.StringIO(), **LAYOUT_ARGS)
     material = LeadMaterial.objects.create(slug="kit", title="The 28 prompts kit", filename="kit.pdf", data=PDF)
     return LeadEvent.objects.create(
         slug="test-talk", title="Test talk", offer="Slides and the kit", material=material,
@@ -58,14 +66,14 @@ def confirm_url(message):
 
 def test_provision_creates_scope_and_keeps_edited_template():
     Organization.objects.create(name="DataTalks.Club", slug="datatalksclub")
-    call_command("provision_lead_capture", stdout=io.StringIO())
+    call_command("provision_lead_capture", stdout=io.StringIO(), **LAYOUT_ARGS)
     client = Client.objects.get(slug="talk-leads")
     assert client.sender_emails == [{"id": "alexey", "email": "Alexey Grigorev <alexey@datatalks.club>"}]
     template = EmailTemplate.objects.get(client=client, key="lead-confirm")
     template.subject = "Edited in Relay"
     template.save()
 
-    call_command("provision_lead_capture", stdout=io.StringIO())
+    call_command("provision_lead_capture", stdout=io.StringIO(), **LAYOUT_ARGS)
 
     assert EmailTemplate.objects.get(pk=template.pk).subject == "Edited in Relay"
 

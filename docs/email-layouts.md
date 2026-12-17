@@ -4,15 +4,37 @@ Each client owns its layout row (`EmailLayout`): a full Django template stored
 in the database, with `{{ body_html }}` where the message goes. A client
 without a row fails loudly (`MissingEmailLayout`); there is no generic shell.
 
+## The CLI is the only write path (Hub intake 40d4eb7b)
+
+A layout row is written by an operator, never by code. The application reads
+and renders it, and a deployment only checks that each active client which
+needs one has one. Nothing creates, refreshes or replaces a row on deploy, on
+container start, on a transfer that is not explicitly asked for, or on a
+rollback. The image ships no layout content: it cannot overwrite a published
+layout even by accident.
+
+Consequences:
+
+- Editing a layout or a versioned template never needs a Relay release. Use
+  the Relay CLI (below); the change is live on the saved row.
+- A client whose row is missing fails the deploy preflight with the exact CLI
+  command that publishes one. The deploy does not invent a default. Publish
+  the layout, then deploy again.
+- A new client is bootstrapped the same way: publish a layout with the CLI
+  before its first send. `manage.py set_email_layout --layout-file` is the
+  host-side equivalent when the CLI is unavailable; it needs the file.
+- Rolling back to an image built before this rule is refused, because that
+  image's preflight still rewrote layout rows (see
+  [relay-deployment.md](relay-deployment.md#email-layouts-are-cli-owned)).
+
 ## DataTalks.Club (Hub intake 30ddc8fa)
 
 The owner-approved common design lives in one maintained source,
-`mailing/email_layouts/dtc_common.html`. `default_layouts()` stores that file
-verbatim for an explicit allowlist of client slugs
-(`DTC_COMMON_LAYOUT_CLIENTS`): `dtc-website`, `talk-leads`, `dtc-courses`,
-`dtc-academy`. The row is the whole email, uses only the context keys every
-deployed image already provides, and is matched by slug, never by
-organisation.
+`mailing/email_layouts/dtc_common.html`. It is the starter for an explicit
+allowlist of client slugs (`DTC_COMMON_LAYOUT_CLIENTS`): `dtc-website`,
+`talk-leads`, `dtc-courses`, `dtc-academy`. The row is the whole email, uses
+only the context keys every deployed image already provides, and is matched by
+slug, never by organisation.
 
 Two paths read that row:
 
@@ -23,12 +45,12 @@ Two paths read that row:
   (a full-width presentation table) are returned exactly as before. The
   plaintext part never changes.
 
-Deliberately kept off the design (`DTC_LEGACY_LAYOUT_CLIENTS` and any unknown
-slug in the `datatalksclub` organisation): `dtc-newsletter` (the Weekly, which
-also renders its own skeleton through `newsletter_layout.py`), `maven` and
-`contabo-monitors`. They keep the ported pre-Relay site design, and so does
-the organisation fallback in `ensure_default_layouts()`. Other brands are not
-touched.
+Deliberately kept off the design (`DTC_LEGACY_LAYOUT_CLIENTS`): `dtc-newsletter`
+(the Weekly, which also renders its own skeleton through
+`newsletter_layout.py`), `maven` and `contabo-monitors`. They keep whatever
+their published row holds, as does every other brand. The organisation never
+implies a design: an unlisted client has no row until an operator publishes
+one.
 
 ### Wordmarks
 
@@ -52,17 +74,13 @@ padding on every side, and the header padding is 3px tighter than the body's,
 so the 144px wordmark lines up with the text and the header keeps the
 approved height.
 
-A row's `logo_url` wins over the layout's own default, and
-`default_layouts()` stores `DTC_LOGO_MAIN_URL` there. A publication that
-moves the default image must move the row's `logo_url` with it
-(`relay layout --logo`), or the row keeps serving the old file.
+A row's `logo_url` wins over the layout's own default. When publishing the
+starter, pass the wordmark with `relay layout --logo` (the
+`logo_main_on_white@3x.png` URL in the layout); a publication that moves the
+default image must move the row's `logo_url` with it, or the row keeps serving
+the old file.
 
-### Editing the shared layout
-
-For the common DataTalks.Club layout clients, deployment seeds a default only
-when a layout row is missing. The existing row is the published layout, and
-its contents survive later deployments. The repository HTML is the starter
-layout for new rows.
+### Editing a layout with the CLI
 
 Use the Relay CLI with the intended client's scoped connection. Export the
 current layout before editing. Set the brand, website and logo along with the
@@ -77,8 +95,15 @@ relay layout --set-file path/to/layout.html \
 
 Read back each updated layout with `relay layout --json` and preview a
 representative template before relying on the change. Layout edits take effect
-on the saved row. For an individual message, edit and publish the versioned
-template through the corresponding Relay CLI commands.
+on the saved row and survive every later deployment. For an individual
+message, edit and publish the versioned template through the corresponding
+Relay CLI commands.
+
+A per-sender layout is the same command with `--sender <sender_id>`.
+
+A client without a row (a new client, or one reported by the deploy preflight)
+is published with the same command; `mailing/email_layouts/dtc_common.html`
+is the starter for the common DataTalks.Club design.
 
 ### Known gaps
 
@@ -101,4 +126,5 @@ template through the corresponding Relay CLI commands.
 ### Recovery
 
 Restore the exported HTML and brand fields with the same `relay layout`
-command. The next send reads the restored row.
+command. The next send reads the restored row. No deployment step can help or
+hinder: it never writes the row.

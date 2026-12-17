@@ -23,19 +23,21 @@ from mailing.models import Client, EmailLayout, EmailTemplate, Organization
 from mailing.services import newsletter_layout
 from mailing.services.email_layouts import (
     DTC_COMMON_LAYOUT_CLIENTS,
-    DTC_COMMON_LAYOUT_HTML,
-    DTC_COMMON_LAYOUT_PATH,
-    DTC_HEADER_IMAGE_COMMIT,
     DTC_LEGACY_LAYOUT_CLIENTS,
-    DTC_LOGO_MAIN_URL,
-    DTC_LOGO_WHITE_URL,
     MissingEmailLayout,
-    default_layouts,
-    ensure_default_layouts,
     html_fragment_uses_layout,
     render_with_layout,
 )
 from mailing.services.transactional_versions import draft_render_source, render_source_message_fields
+from mailing.tests.layout_starters import (
+    DTC_COMMON_LAYOUT_HTML,
+    DTC_COMMON_LAYOUT_PATH,
+    DTC_HEADER_IMAGE_COMMIT,
+    DTC_LOGO_MAIN_URL,
+    DTC_LOGO_WHITE_URL,
+    publish_test_layouts,
+    starter_layouts,
+)
 
 LAYOUT_DIR = Path(__file__).resolve().parents[1] / "email_layouts"
 BRAND_DIR = LAYOUT_DIR / "brand"
@@ -77,7 +79,7 @@ def make_client(org, slug, name="DataTalks.Club"):
 
 
 def install_layout(client, slug):
-    spec = default_layouts()[slug]
+    spec = starter_layouts()[slug]
     return EmailLayout.objects.create(
         client=client,
         sender_id="",
@@ -96,7 +98,7 @@ def test_one_file_is_the_single_source_for_every_common_client():
     assert DTC_COMMON_LAYOUT_PATH.name == "dtc_common.html"
     assert DTC_COMMON_LAYOUT_HTML == DTC_COMMON_LAYOUT_PATH.read_text(encoding="utf-8").strip()
     assert [path.name for path in LAYOUT_DIR.glob("*.html")] == ["dtc_common.html"]
-    specs = default_layouts()
+    specs = starter_layouts()
     for slug in DTC_COMMON_LAYOUT_CLIENTS:
         assert specs[slug]["layout_html"] == DTC_COMMON_LAYOUT_HTML
         assert specs[slug]["brand_name"] == "DataTalks.Club"
@@ -306,7 +308,7 @@ def test_layout_reads_on_a_forced_dark_header_without_its_styles(org, header):
     install_layout(client, "dtc-website")
     template = make_template(client, "event-reminder", markdown_body="# {{ name }}\n\nSee you there.")
     sent = render_source_message_fields(draft_render_source(template), {"name": "Tomorrow's event"}, sender_id="hello")
-    assert default_layouts()["dtc-website"]["logo_url"] == DTC_LOGO_MAIN_URL
+    assert starter_layouts()["dtc-website"]["logo_url"] == DTC_LOGO_MAIN_URL
     EmailLayout.objects.filter(client=client, sender_id="").update(logo_url="")
     own_default, _ = render_with_layout(client=client, subject="s", body_html="<p>Hello</p>")
     for html in (sent["html_body"], own_default):
@@ -444,10 +446,11 @@ def test_common_layout_uses_only_the_keys_every_deployed_render_provides():
 
 
 def test_scope_is_an_explicit_allowlist_not_the_organisation(org):
-    """Weekly client, ops alerters and unknown slugs keep the design they have."""
+    """The common design reaches a client only through its own slug, and only
+    when an operator publishes it: the organisation never implies a layout."""
     slugs = (*DTC_COMMON_LAYOUT_CLIENTS, *DTC_LEGACY_LAYOUT_CLIENTS, "dtc-unknown-future", "hetzner-maintenance")
     clients = {slug: make_client(org, slug) for slug in slugs}
-    specs = default_layouts()
+    specs = starter_layouts()
     for slug in DTC_COMMON_LAYOUT_CLIENTS:
         assert specs[slug]["layout_html"] == DTC_COMMON_LAYOUT_HTML
     for slug in DTC_LEGACY_LAYOUT_CLIENTS:
@@ -455,26 +458,34 @@ def test_scope_is_an_explicit_allowlist_not_the_organisation(org):
         assert specs[slug]["layout_html"] == specs["dtc-newsletter"]["layout_html"]
         assert "#0a0a0a" in specs[slug]["layout_html"] and "#4f6f13" in specs[slug]["layout_html"]
     assert "dtc-unknown-future" not in specs
-    ensure_default_layouts()
+    # Publishing the starters -- one `relay layout --set-file` per client --
+    # stores each family's design on its own clients and nothing anywhere else.
+    publish_test_layouts()
     for slug in DTC_COMMON_LAYOUT_CLIENTS:
         row = EmailLayout.objects.get(client=clients[slug], sender_id="")
         assert row.layout_html == DTC_COMMON_LAYOUT_HTML
-    for slug in (*DTC_LEGACY_LAYOUT_CLIENTS, "dtc-unknown-future"):
+    for slug in DTC_LEGACY_LAYOUT_CLIENTS:
         row = EmailLayout.objects.get(client=clients[slug], sender_id="")
-        assert row.layout_html == specs["dtc-newsletter"]["layout_html"]
+        # The API write path trims the file, like `relay layout --set-file`.
+        assert row.layout_html == specs["dtc-newsletter"]["layout_html"].strip()
         assert row.layout_html != DTC_COMMON_LAYOUT_HTML
     ops = EmailLayout.objects.get(client=clients["hetzner-maintenance"], sender_id="")
     assert ops.brand_name == "DataTalks.Club Ops" and "Ops" in ops.layout_html
-    # Another organisation's client with a DTC-looking slug... is matched by slug
-    # on purpose (DEV and prod slugs differ); a non-DTC slug in another org is untouched.
+    # A client nobody published for has no row and no implied design, even in
+    # the DataTalks.Club organisation; the slug still decides where a fragment
+    # would render once an operator publishes one.
+    assert not EmailLayout.objects.filter(client=clients["dtc-unknown-future"]).exists()
+    fragment = "<p>{{ name }}</p>"
+    assert html_fragment_uses_layout(clients["dtc-website"], fragment)
+    for slug in (*DTC_LEGACY_LAYOUT_CLIENTS, "dtc-unknown-future"):
+        assert not html_fragment_uses_layout(clients[slug], fragment)
     other_org = Organization.objects.create(name="Other", slug="other-org")
     stranger = make_client(other_org, "some-other-product", "Other")
-    ensure_default_layouts()
     assert not EmailLayout.objects.filter(client=stranger).exists()
 
 
 def test_other_brands_keep_their_own_layouts(org):
-    specs = default_layouts()
+    specs = starter_layouts()
     for slug, marker in (("aisl-website", "AI Shipping Labs"), ("aisl", "AI Shipping Labs"), ("agent-git-lab", "Agent Git Lab"), ("pocketshell", "PocketShell")):
         html = specs[slug]["layout_html"]
         assert marker in html
@@ -579,7 +590,7 @@ def test_html_fragment_without_a_layout_row_fails_loud(org):
 def test_html_fragment_honours_the_per_sender_layout_row(org):
     client = make_client(org, "dtc-courses")
     install_layout(client, "dtc-courses")
-    common = default_layouts()["dtc-courses"]["layout_html"]
+    common = starter_layouts()["dtc-courses"]["layout_html"]
     EmailLayout.objects.create(
         client=client,
         sender_id="news",

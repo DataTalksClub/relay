@@ -1,6 +1,10 @@
 """Per-client email layouts: each site owns its shell; missing layout fails loudly."""
 
+from io import StringIO
+from unittest.mock import MagicMock, patch
+
 import pytest
+from django.core.management import call_command
 from django.urls import reverse
 
 from mailing.models import Client, EmailLayout, EmailTemplate, Organization
@@ -10,15 +14,32 @@ from mailing.services.email_layouts import (
     DTC_COMMON_LAYOUT_CLIENTS,
     DTC_LEGACY_LAYOUT_CLIENTS,
     MissingEmailLayout,
-    default_layouts,
-    ensure_default_layouts,
     get_layout_for_client,
     render_with_layout,
 )
 from mailing.services.transactional_markdown import wrap_email_html
 from mailing.services.transactional_versions import draft_render_source, render_source_message_fields
+from mailing.tests.layout_starters import publish_test_layouts, starter_layouts
 
 pytestmark = pytest.mark.django_db(transaction=True)
+
+
+def run_db_preflight():
+    """The deploy driver's command, with the PostgreSQL identity checks stubbed."""
+    from mailing.management.commands.db_preflight import Command as DbPreflightCommand  # noqa: PLC0415
+
+    connection = MagicMock(vendor="postgresql")
+    cursor = connection.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = ("relay_app", "relay_app", "relay")
+    cursor.fetchall.return_value = [("r", "public.clients", "relay_app")]
+    with (
+        patch("mailing.management.commands.db_preflight.connections", {"default": connection}),
+        patch("mailing.management.commands.db_preflight.call_command") as migrate,
+        patch("mailing.management.commands.migrate_before_start.call_command", new=migrate),
+    ):
+        DbPreflightCommand(stdout=StringIO()).handle(
+            expected_role="relay_app", expected_database="relay", layout_policy="read-only"
+        )
 
 
 @pytest.fixture
@@ -44,7 +65,7 @@ def make_client(org, slug, name, raw_key=None):
 def test_each_client_gets_own_layout_no_cross_leak(org):
     aisl, _ = make_client(org, "aisl-test-a", "AISL")
     agl, _ = make_client(org, "aisl-test-b", "AGL")
-    specs = default_layouts()
+    specs = starter_layouts()
     for client, spec_key in ((aisl, "aisl"), (agl, "agent-git-lab")):
         spec = specs[spec_key]
         EmailLayout.objects.create(
@@ -115,7 +136,7 @@ def test_missing_layout_preview_and_send_error(org):
 
 def test_wrap_email_html_without_client_fails_loudly(org):
     client, _ = make_client(org, "wrap-client", "Wrap")
-    spec = default_layouts()["pocketshell"]
+    spec = starter_layouts()["pocketshell"]
     EmailLayout.objects.create(
         client=client,
         sender_id="",
@@ -133,7 +154,7 @@ def test_wrap_email_html_without_client_fails_loudly(org):
 
 def test_markdown_template_renders_inside_own_client_layout(org):
     aisl, _ = make_client(org, "md-aisl", "AISL")
-    spec = default_layouts()["aisl"]
+    spec = starter_layouts()["aisl"]
     EmailLayout.objects.create(
         client=aisl,
         sender_id="",
@@ -157,7 +178,7 @@ def test_markdown_template_renders_inside_own_client_layout(org):
 
 def test_per_sender_override_beats_default(org):
     client, _ = make_client(org, "sender-ovr", "OVR")
-    specs = default_layouts()
+    specs = starter_layouts()
     EmailLayout.objects.create(
         client=client,
         sender_id="",
@@ -182,20 +203,21 @@ def test_layout_api_rejects_relay_text(org):
     from mailing.services.api_errors import ApiValidationError  # noqa: PLC0415
     from mailing.services.email_layouts import validate_layout_payload  # noqa: PLC0415
 
-    spec = default_layouts()["aisl"]
+    spec = starter_layouts()["aisl"]
     with pytest.raises(ApiValidationError):
         validate_layout_payload({"brand_name": "Relay", "layout_html": spec["layout_html"]})
     with pytest.raises(ApiValidationError):
         validate_layout_payload({"brand_name": "Good", "layout_html": "<p>Relay header {{ body_html }}</p>"})
 
 
-def test_ensure_default_layouts_creates_distinct_shells(org):
+def test_publishing_the_starters_gives_each_brand_its_own_shell(org):
+    """The starters are content an operator publishes, one `relay layout --set-file` per client."""
     aisl, _ = make_client(org, "aisl", "AISL Prod")
     agl, _ = make_client(org, "agent-git-lab", "AGL")
     ps, _ = make_client(org, "pocketshell", "PS")
     dtc, _ = make_client(org, "dtc-website", "DTC Website")
-    created, _ = ensure_default_layouts()
-    assert created >= 4
+    untouched, _ = make_client(org, "unlisted-client", "Unlisted")
+    assert publish_test_layouts() == 4
     brands = {}
     shells = {}
     for client in (aisl, agl, ps, dtc):
@@ -210,17 +232,20 @@ def test_ensure_default_layouts_creates_distinct_shells(org):
     assert brands["agent-git-lab"] == "Agent Git Lab"
     assert brands["pocketshell"] == "PocketShell"
     # The dtc-website row carries the approved common DataTalks.Club design
-    # (Hub intake 30ddc8fa); the ported pre-Relay shell now serves the clients
+    # (Hub intake 30ddc8fa); the ported pre-Relay shell serves the clients
     # kept off that design on purpose.
     assert brands["dtc-website"] == "DataTalks.Club"
-    assert shells["dtc-website"] == default_layouts()["dtc-website"]["layout_html"]
+    assert shells["dtc-website"] == starter_layouts()["dtc-website"]["layout_html"]
     assert "logo_main_on_white@3x.png" in shells["dtc-website"]
+    # A client with no published row has none: nothing is implied by its slug.
+    assert get_layout_for_client(untouched) == (None, False)
 
 
 @pytest.mark.parametrize("slug", sorted(DTC_COMMON_LAYOUT_CLIENTS))
-def test_deploy_defaults_preserve_cli_layout_edits(org, client, slug):
+def test_deploy_checks_preserve_cli_layout_edits(org, client, slug):
+    """Hub intake 40d4eb7b: the deploy checks never rewrite a published row."""
     site, raw_key = make_client(org, slug, "DTC site")
-    assert ensure_default_layouts() == (1, 0)
+    publish_test_layouts()
     payload = {
         "brand_name": "DataTalks.Club",
         "website_url": "https://example.com/",
@@ -235,7 +260,8 @@ def test_deploy_defaults_preserve_cli_layout_edits(org, client, slug):
     )
     assert response.status_code == 200, response.json()
 
-    assert ensure_default_layouts() == (0, 0)
+    call_command("check_client_contracts", stdout=StringIO())
+    run_db_preflight()
     layout, _ = get_layout_for_client(site)
     for field, value in payload.items():
         assert getattr(layout, field) == value
@@ -246,7 +272,7 @@ def test_deploy_defaults_preserve_cli_layout_edits(org, client, slug):
 
 def test_aisl_layout_is_ported_pre_relay_base_not_invented():
     """t1385u/t1386u: AISHL layout must be the OLD pre-Relay base, not a new design."""
-    specs = default_layouts()
+    specs = starter_layouts()
     aisl_html = specs["aisl"]["layout_html"]
     aisl_website_html = specs["aisl-website"]["layout_html"]
     assert aisl_html == aisl_website_html
@@ -282,7 +308,7 @@ def test_dtc_common_design_and_kept_legacy_shells():
     #595959 footer links, and the brand header/footer with
     footer_note/verify_email_url/unsubscribe_url blocks.
     """
-    specs = default_layouts()
+    specs = starter_layouts()
     assert specs["dtc-website"]["brand_name"] == "DataTalks.Club"
     assert specs["dtc-website"]["website_url"] == "https://datatalks.club"
     assert "logo_main_on_white@3x.png" in specs["dtc-website"]["layout_html"]
@@ -309,7 +335,7 @@ def test_layout_api_endpoints(org):
     from django.test import Client as DjangoClient  # noqa: PLC0415
 
     client, raw_key = make_client(org, "api-layout-client", "API")
-    spec = default_layouts()["aisl"]
+    spec = starter_layouts()["aisl"]
     http = DjangoClient()
     auth = {"HTTP_AUTHORIZATION": f"Bearer {raw_key}"}
     put = http.put(

@@ -18,6 +18,16 @@ TARGETS = {
     "production": ("fjnzwomg8n42lztloo34just", "relay", "relay_app"),
 }
 
+# Email layouts are published through the Relay CLI (Hub intake 40d4eb7b). An
+# image built before that rewrote every EmailLayout row from packaged defaults
+# inside db_preflight, so this runner -- the only way a release reaches the
+# database before the rolling switch -- asks the candidate to declare the
+# read-only layout policy first. An older image does not know the flag and is
+# rejected here, before any of its code can touch the database. The flag is
+# then passed on the real run as well.
+LAYOUT_POLICY_FLAG = "--layout-policy"
+LAYOUT_POLICY_READ_ONLY = "read-only"
+
 
 def inspect_runtime(environment, run=subprocess.run):
     """Read-only, environment-scoped evidence; never return container env."""
@@ -109,6 +119,23 @@ def run_step(run, step, args, secrets, **kwargs):
         raise
 
 
+def require_read_only_layouts(run, docker, image, env_file, secrets):
+    """Fail closed unless the candidate's db_preflight accepts --layout-policy read-only."""
+    result = run_step(
+        run,
+        "candidate layout-policy probe",
+        [*docker, "run", "--rm", "--network", "none", "--env-file", str(env_file),
+         "--entrypoint", "python", image, "/app/manage.py", "db_preflight", "--help"],
+        secrets,
+    )
+    offered = f"{LAYOUT_POLICY_FLAG} {{{LAYOUT_POLICY_READ_ONLY}}}"
+    if offered not in (result.stdout or ""):
+        raise ValueError(
+            "candidate image predates CLI-owned email layouts (its db_preflight rewrites layout rows); "
+            "refusing to run it against the database. Promote a release that validates layouts instead."
+        )
+
+
 def pull_image_with_retry(run, args, secrets, retry_delays=PULL_RETRY_DELAYS, sleep=time.sleep):
     """Pull an image, retrying boundedly on transient registry/network errors."""
     total_attempts = len(retry_delays) + 1
@@ -164,12 +191,14 @@ def run_preflight(selection, credentials, run=subprocess.run, sleep=time.sleep):
         )
         print("Pulling candidate image", flush=True)
         pull_image_with_retry(run, [*docker, "pull", "--quiet", image], secrets, sleep=sleep)
+        require_read_only_layouts(run, docker, image, env_file, secrets)
         print(f"Candidate-image DB preflight: environment={environment} tag={tag}", flush=True)
         # Override the normal startup gate so ownership is checked BEFORE any DDL.
         run(
             [*docker, "run", "--rm", "--network", "coolify", "--env-file", str(env_file),
              "--entrypoint", "python", image, "/app/manage.py", "db_preflight",
-             "--expected-role", role, "--expected-database", database],
+             "--expected-role", role, "--expected-database", database,
+             LAYOUT_POLICY_FLAG, LAYOUT_POLICY_READ_ONLY],
             check=True,
         )
 
@@ -184,6 +213,10 @@ if __name__ == "__main__":
             print(json.dumps(inspect_runtime(allowed_environment)))
         else:
             run_preflight(selection, json.loads(sys.stdin.read(16384)))
-    except (ValueError, KeyError, IndexError, subprocess.SubprocessError):
+    except ValueError as exc:
+        # This script's own rejections; none of their messages carries a credential.
+        print(f"Candidate DB preflight FAILED: {exc} Serving containers were not changed.", file=sys.stderr)
+        sys.exit(1)
+    except (KeyError, IndexError, subprocess.SubprocessError):
         print("Candidate DB preflight FAILED; serving containers were not changed.", file=sys.stderr)
         sys.exit(1)

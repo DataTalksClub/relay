@@ -131,24 +131,36 @@ The retired `Deploy Relay Development` SSM/health-poll workflow
 deploy-dev.yml. The Coolify workflows verify their own entry point after
 each deploy.
 
-### Layout rows published ahead of an image
+### Email layouts are CLI-owned
 
-`db_preflight` runs `ensure_default_layouts()` on every deploy, which brings
-the `EmailLayout` rows of `dtc-website`, `talk-leads`, `dtc-courses` and
-`dtc-academy` in step with the image's copy of
-`mailing/email_layouts/dtc_common.html`. On 2026-12-15 the backed wordmark
-(Hub intake da7e6981) and the CTA label contrast fix (`a26e95b`) were
-published to those rows with `set_email_layout` while production still ran
-`20261214-101131-59a2c04`. Promoting a dev-proven digest built from a commit
-before `d7c0d103` (from `d4fbf22` up to `5c74699`) would put the transparent
-wordmark back on the live rows, and `20261215-165611-d7c0d10` would undo the
-CTA fix. The first digest that carries everything the rows hold is
-`20261215-171337-a26e95b`
-([run 49597215714](https://github.com/DataTalksClub/relay/actions/runs/49597215714));
-promote that one or a later one. If an older digest does go out, the forward
-`20261215-030305-84c6e24` in the rollout table below included, publish the
-layout again as described in
-[email-layouts.md](email-layouts.md#rolling-out).
+Since Hub intake 40d4eb7b an `EmailLayout` row is written only by an operator
+(`relay layout --set-file`). `db_preflight` validates client contracts and
+never creates or changes a row: a client that needs a layout and has none
+fails the preflight with the CLI command that publishes one, and the deploy
+stops before the Compose is touched. Before that change the preflight ran
+`ensure_default_layouts()`, which rewrote every layout row from packaged
+defaults on each deploy and undid CLI edits.
+
+Rollback is guarded twice, because an image built before the change would
+rewrite the published rows again as soon as its preflight ran:
+
+- The host runner (`scripts/relay_db_preflight_host.py`) first asks the
+  candidate image for `db_preflight --help` with no database network and
+  requires the `--layout-policy {read-only}` flag. An image without it is
+  rejected before any of its code can reach the database. The flag is then
+  passed on the real run. **This guard needs the updated runner installed as
+  `/usr/local/sbin/relay-db-preflight` on contabo-b (see
+  [database-ownership.md](database-ownership.md#host-runner-installation-and-credentials));
+  a host still on the older runner does not have it.**
+- `Deploy Relay Prod (Contabo)` refuses to promote any release whose source
+  predates `READ_ONLY_LAYOUTS_SHA` (the first commit that validates layouts
+  instead of writing them), before the production environment is asked to
+  approve anything. This guard is live from the workflow file alone.
+
+Promote `READ_ONLY_LAYOUTS_SHA` or a later release. A release before it can
+only go out by bypassing the workflow, and its preflight must then not be run.
+Container startup (`migrate_before_start`) never touches layout rows, so a
+running rollback image only reads them.
 
 ### PgBouncer rollout and application rollback
 

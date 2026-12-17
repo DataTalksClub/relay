@@ -9,9 +9,9 @@ HTML or markdown syntax.
 import pytest
 
 from mailing.models import Client, EmailLayout, EmailTemplate, Organization
-from mailing.services.email_layouts import default_layouts
 from mailing.services.transactional_markdown import email_html_to_text, render_email_markdown
 from mailing.services.transactional_versions import draft_render_source, render_source_message_fields
+from mailing.tests.layout_starters import starter_layouts
 
 BUTTON = (
     '<table role="presentation" border="0" cellpadding="0" cellspacing="0" '
@@ -50,7 +50,7 @@ EXPECTED_TEXT = (
 def dtc_template(db):
     organization = Organization.objects.create(name="DTC", slug="dtc-plain")
     client = Client.objects.create(organization=organization, name="DTC", slug="dtc-plain")
-    spec = default_layouts()["dtc-courses"]
+    spec = starter_layouts()["dtc-courses"]
     EmailLayout.objects.create(
         client=client,
         sender_id="",

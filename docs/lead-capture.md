@@ -67,7 +67,11 @@ and `/qr.png`.
 The confirmation email is the Relay transactional template `lead-confirm` of the
 `talk-leads` client. Edit it in Relay. `manage.py provision_lead_capture`
 creates the client, audience, sender and template once and never overwrites an
-edited template unless you pass `--update-template`.
+edited template unless you pass `--update-template`. The client's email layout
+is operator-published like every layout: the first run needs
+`--layout-file <layout.html> --brand-name <brand> [--website-url <url>]` (for
+example `mailing/email_layouts/dtc_common.html`), or publish it first with
+`relay layout --set-file`. A later run keeps the stored row.
 
 ## Hosting
 
