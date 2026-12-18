@@ -15,9 +15,9 @@ from scripts.relay_db_preflight_host import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-# What `db_preflight --help` prints on an image that validates email layouts,
-# and on every image built before that (which rewrote layout rows on deploy).
-READ_ONLY_HELP = f"  {LAYOUT_POLICY_FLAG} {{{LAYOUT_POLICY_READ_ONLY}}}\n    Declare that this image only validates"
+# Older images either changed layout rows or read them and blocked deployment.
+LAYOUT_VALIDATING_HELP = f"  {LAYOUT_POLICY_FLAG} {{{LAYOUT_POLICY_READ_ONLY}}}\n    Validates client contracts"
+READ_ONLY_HELP = f"{LAYOUT_VALIDATING_HELP.splitlines()[0]}\nSchema and ownership only."
 LEGACY_HELP = (
     "usage: manage.py db_preflight [-h] --expected-role EXPECTED_ROLE "
     "--expected-database EXPECTED_DATABASE\n"
@@ -147,6 +147,15 @@ def test_host_rejects_a_candidate_whose_preflight_is_not_read_only_for_layouts(h
     assert runs == []  # no db_preflight, no migration, nothing with database access
     assert all(c[c.index("--network") + 1] == "none" for c in calls if "--network" in c)
     assert "Candidate DB preflight FAILED" not in capsys.readouterr().err  # the message is printed by __main__
+
+
+def test_host_rejects_an_image_that_blocks_deployment_on_client_data():
+    web = {"NetworkSettings": {"Networks": {"coolify": {}}},
+           "Config": {"Env": ["DATABASE_URL=private", "SECRET_KEY=private"]}}
+    run, calls = fake_host(web, LAYOUT_VALIDATING_HELP)
+    with pytest.raises(ValueError, match="still checks client configuration"):
+        run_preflight("production 20261217-163320-c5b5d86", {"username": "test", "token": "private"}, run=run)
+    assert [args for args in calls if "run" in args and "--help" not in args] == []
 
 
 def test_capability_probe_requires_the_exact_policy():

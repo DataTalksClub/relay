@@ -1,4 +1,4 @@
-"""EmailLayout rows are operator-published; deployment validates and never writes.
+"""EmailLayout rows are operator-published and independent of deployment.
 
 Hub intake 40d4eb7b. Until this change ``db_preflight`` ran
 ``ensure_default_layouts()`` on every deploy, which rewrote each existing
@@ -150,7 +150,6 @@ def test_deploy_checks_never_write_rows_of_two_brands_or_their_sender_overrides(
     call_command("check_client_contracts", stdout=contracts)
     assert "Client contracts OK: checked=2 (validated, not written)." in contracts.getvalue()
     preflight = run_db_preflight()
-    assert "layout_policy=read-only (validated, not written)" in preflight
     assert "DB preflight PASS" in preflight
     # The startup gate every container role runs (migrate_before_start).
     call_command("migrate_before_start", verbosity=0)
@@ -185,7 +184,7 @@ def test_rows_that_differ_from_the_starters_are_not_refreshed():
 
 
 def test_client_without_a_row_gets_none_from_a_deploy_and_is_named_with_the_cli_fix():
-    """Known missing config: fail closed and point at the CLI, for a starter slug and an unknown one."""
+    """The operator diagnostic points at the CLI without gating deploy or startup."""
     known = make_client("datatalksclub", "dtc-website")  # a slug the old code seeded
     unknown = make_client("custom-org", "custom-site")
     for client in (known, unknown):
@@ -199,8 +198,7 @@ def test_client_without_a_row_gets_none_from_a_deploy_and_is_named_with_the_cli_
     assert "datatalksclub/dtc-website" in message and "custom-org/custom-site" in message
     assert "relay layout --set-file <layout.html> --brand <brand> --website <url>" in message
     assert "connection scoped to custom-org/custom-site" in message
-    with pytest.raises(CommandError, match="layout_not_found"), patch("sys.stderr", new_callable=StringIO):
-        run_db_preflight()
+    assert "DB preflight PASS" in run_db_preflight()
     call_command("migrate_before_start", verbosity=0)
 
     assert layout_rows() == before
@@ -274,9 +272,8 @@ def test_cli_layout_edit_survives_deploy_validation_and_reads_back(live_server, 
     assert row.layout_html == edited_html and row.logo_url == "https://example.com/wordmark.png"
     before = layout_rows()
 
-    # 3. The deploy validation reads the row and leaves it alone.
+    # 3. Deploy preflight leaves the saved row alone.
     assert "DB preflight PASS" in run_db_preflight()
-    assert "Client contracts OK: checked=1" in run_db_preflight()
     assert layout_rows() == before
 
     # 4. Read back and preview show the CLI edit, not the starter.

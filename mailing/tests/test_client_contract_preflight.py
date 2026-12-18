@@ -168,47 +168,21 @@ def test_inactive_or_non_contract_clients_do_not_block_deploy():
     assert "Client contracts OK: checked=1 (validated, not written)." in out.getvalue()
 
 
-def test_db_preflight_blocks_deploy_on_incomplete_client_and_allows_complete_client():
+def test_db_preflight_ignores_incomplete_client_contracts():
     _, client = _make_org_and_client(
         relay_webhook_signing_secret="whsec_test",
         relay_webhook_allowed_origins=[],
     )
     _add_markdown_template(client)
+    with pytest.raises(CommandError) as error:
+        call_command("check_client_contracts", stdout=StringIO())
+    assert "origin_not_configured" in str(error.value)
+    assert "layout_not_found" in str(error.value)
 
     connection = MagicMock(vendor="postgresql")
     cursor = connection.cursor.return_value.__enter__.return_value
     cursor.fetchone.return_value = ("relay_app", "relay_app", "relay")
     cursor.fetchall.return_value = [("r", "public.clients", "relay_app")]
-
-    with (
-        patch("mailing.management.commands.db_preflight.connections", {"default": connection}),
-        patch("mailing.management.commands.db_preflight.call_command") as migrate,
-        patch("mailing.management.commands.migrate_before_start.call_command", new=migrate),
-        pytest.raises(CommandError, match="origin_not_configured") as exc,
-    ):
-        DbPreflightCommand().handle(expected_role="relay_app", expected_database="relay")
-    assert "datatalksclub/dtc-website" in str(exc.value)
-    assert "Do not replace serving containers." in str(exc.value)
-
-    client.relay_webhook_allowed_origins = ["https://datatalks.club"]
-    client.save(update_fields=["relay_webhook_allowed_origins"])
-
-    # The webhook contract is fixed but the layout is still missing: the
-    # preflight does not create it, it names the CLI command that publishes one.
-    out = StringIO()
-    with (
-        patch("mailing.management.commands.db_preflight.connections", {"default": connection}),
-        patch("mailing.management.commands.db_preflight.call_command") as migrate,
-        patch("mailing.management.commands.migrate_before_start.call_command", new=migrate),
-        pytest.raises(CommandError, match="layout_not_found") as exc,
-    ):
-        DbPreflightCommand(stdout=out).handle(expected_role="relay_app", expected_database="relay")
-    assert "relay layout --set-file" in str(exc.value)
-    assert not EmailLayout.objects.exists()
-
-    # An operator publishes the layout (the write path of `relay layout
-    # --set-file`); the same preflight then passes without touching the row.
-    upsert_layout_for_client(client, {"brand_name": "Operator Brand", "layout_html": "{{ body_html }}"})
     out = StringIO()
     with (
         patch("mailing.management.commands.db_preflight.connections", {"default": connection}),
@@ -216,6 +190,5 @@ def test_db_preflight_blocks_deploy_on_incomplete_client_and_allows_complete_cli
         patch("mailing.management.commands.migrate_before_start.call_command", new=migrate),
     ):
         DbPreflightCommand(stdout=out).handle(expected_role="relay_app", expected_database="relay")
-    assert "Client contracts OK: checked=1 layout_policy=read-only (validated, not written)." in out.getvalue()
     assert "DB preflight PASS" in out.getvalue()
-    assert EmailLayout.objects.get(client=client, sender_id="").brand_name == "Operator Brand"
+    assert not EmailLayout.objects.filter(client=client).exists()

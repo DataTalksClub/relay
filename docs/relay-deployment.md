@@ -133,34 +133,22 @@ each deploy.
 
 ### Email layouts are CLI-owned
 
-Since Hub intake 40d4eb7b an `EmailLayout` row is written only by an operator
-(`relay layout --set-file`). `db_preflight` validates client contracts and
-never creates or changes a row: a client that needs a layout and has none
-fails the preflight with the CLI command that publishes one, and the deploy
-stops before the Compose is touched. Before that change the preflight ran
-`ensure_default_layouts()`, which rewrote every layout row from packaged
-defaults on each deploy and undid CLI edits.
+Operators publish layouts through `relay layout --set-file`. Deploy preflight
+checks database identity, ownership and migrations. An email that requires an
+unpublished layout reports `MissingEmailLayout` at render time. Operators can
+run `manage.py check_client_contracts` separately to diagnose missing layouts
+and webhook settings.
 
-Rollback is guarded twice, because an image built before the change would
-rewrite the published rows again as soon as its preflight ran:
-
-- The host runner (`scripts/relay_db_preflight_host.py`) first asks the
-  candidate image for `db_preflight --help` with no database network and
-  requires the `--layout-policy {read-only}` flag. An image without it is
-  rejected before any of its code can reach the database. The flag is then
-  passed on the real run. **This guard needs the updated runner installed as
-  `/usr/local/sbin/relay-db-preflight` on contabo-b (see
-  [database-ownership.md](database-ownership.md#host-runner-installation-and-credentials));
-  a host still on the older runner does not have it.**
-- `Deploy Relay Prod (Contabo)` refuses to promote any release whose source
-  predates `READ_ONLY_LAYOUTS_SHA` (the first commit that validates layouts
-  instead of writing them), before the production environment is asked to
-  approve anything. This guard is live from the workflow file alone.
-
-Promote `READ_ONLY_LAYOUTS_SHA` or a later release. A release before it can
-only go out by bypassing the workflow, and its preflight must then not be run.
-Container startup (`migrate_before_start`) never touches layout rows, so a
-running rollback image only reads them.
+The host runner probes `db_preflight --help` with no database network. It
+requires the `--layout-policy {read-only}` option and the schema-only capability
+before running preflight with database access. This rejects both images that
+rewrote published layouts and images that blocked deployment on missing
+client configuration. Install the current runner as
+`/usr/local/sbin/relay-db-preflight` on contabo-b before deploying this change
+([installation details](database-ownership.md#host-runner-installation-and-credentials)).
+The production workflow also rejects images that predate CLI-owned layouts
+before asking for production approval. Rollbacks require an image with
+schema-only preflight.
 
 ### PgBouncer rollout and application rollback
 

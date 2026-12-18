@@ -1,15 +1,7 @@
-"""Deploy preflight checks for fail-loud client configuration contracts.
+"""Read-only operator diagnostics for client configuration.
 
-Prevents a Relay deploy from enabling or running fail-loud contracts
-(``MissingEmailLayout``, ``origin_not_configured``,
-``webhook_signing_secret_not_configured``) while any active client lacks
-the required configuration.
-
-Read-only. It never writes a row: an ``EmailLayout`` is published by an
-operator (``relay layout --set-file``, Hub intake 40d4eb7b) and a missing one
-is reported with that command as its remediation. An earlier version created
-and refreshed layout rows here from packaged defaults on every deploy, which
-overwrote CLI-published layouts.
+Report missing email layouts and webhook settings with their remediation.
+Deployment preflight checks database ownership and migrations independently.
 """
 
 from dataclasses import dataclass

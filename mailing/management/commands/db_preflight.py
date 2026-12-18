@@ -10,13 +10,9 @@ from mailing.management.commands.migrate_before_start import (
     _acquire_migration_lock_with_retry,
     _apply_migrations_with_retry,
 )
-from mailing.services.client_contract_preflight import (
-    ClientContractPreflightError,
-    check_client_fail_loud_contracts,
-)
 
 # The one layout policy a deploy may run under. Email layouts are published
-# through the Relay CLI (Hub intake 40d4eb7b); this image only validates them.
+# through the Relay CLI. Deployment does not query customer configuration.
 # The host runner always passes the flag, so a candidate image that predates
 # it -- whose db_preflight rewrote every EmailLayout row from packaged defaults
 # -- is rejected before it reaches the database.
@@ -38,8 +34,8 @@ ORDER BY 1, 2
 
 class Command(BaseCommand):
     help = (
-        "Check public object ownership and plan/apply migrations before replacing serving containers. "
-        "Validates client contracts; never creates or changes an email layout."
+        "Schema and ownership only. "
+        "Check public object ownership and plan/apply migrations before replacing serving containers."
     )
 
     def add_arguments(self, parser):
@@ -49,8 +45,7 @@ class Command(BaseCommand):
             LAYOUT_POLICY_FLAG,
             choices=(LAYOUT_POLICY_READ_ONLY,),
             default=LAYOUT_POLICY_READ_ONLY,
-            help="Declare that this image only validates EmailLayout rows (the only accepted value). "
-            "The deploy driver passes it so an older image is rejected.",
+            help="Compatibility flag for the deploy driver. This command does not query email layouts.",
         )
 
     def check_ownership(self, connection, role, database):
@@ -109,16 +104,6 @@ class Command(BaseCommand):
                     f"DB preflight migration failed ({type(exc).__name__}); do not replace serving containers."
                 ) from None
             self.check_ownership(connection, options["expected_role"], options["expected_database"])
-            try:
-                checked = check_client_fail_loud_contracts()
-            except ClientContractPreflightError as exc:
-                raise CommandError(
-                    f"Client contract preflight FAILED: {exc} Do not replace serving containers."
-                ) from None
-            self.stdout.write(
-                f"Client contracts OK: checked={checked} "
-                f"layout_policy={options.get('layout_policy', LAYOUT_POLICY_READ_ONLY)} (validated, not written)."
-            )
             self.stdout.write(self.style.SUCCESS("DB preflight PASS; safe to start container replacement."))
         finally:
             with connection.cursor() as cursor:

@@ -6,20 +6,18 @@ without a row fails loudly (`MissingEmailLayout`); there is no generic shell.
 
 ## The CLI is the only write path (Hub intake 40d4eb7b)
 
-A layout row is written by an operator, never by code. The application reads
-and renders it, and a deployment only checks that each active client which
-needs one has one. Nothing creates, refreshes or replaces a row on deploy, on
-container start, on a transfer that is not explicitly asked for, or on a
-rollback. The image ships no layout content: it cannot overwrite a published
-layout even by accident.
+An operator publishes the layout through the CLI. The application reads and
+renders it when needed. Deployment and startup only run database ownership
+and migration checks and never query layout rows. The image ships no default
+layout content.
 
 Consequences:
 
 - Editing a layout or a versioned template never needs a Relay release. Use
   the Relay CLI (below); the change is live on the saved row.
-- A client whose row is missing fails the deploy preflight with the exact CLI
-  command that publishes one. The deploy does not invent a default. Publish
-  the layout, then deploy again.
+- When an email needs an unpublished layout, rendering reports `MissingEmailLayout`.
+  Run `manage.py check_client_contracts` to identify incomplete clients and get
+  the CLI command that publishes a layout.
 - A new client is bootstrapped the same way: publish a layout with the CLI
   before its first send. `manage.py set_email_layout --layout-file` is the
   host-side equivalent when the CLI is unavailable; it needs the file.
@@ -101,8 +99,7 @@ Relay CLI commands.
 
 A per-sender layout is the same command with `--sender <sender_id>`.
 
-A client without a row (a new client, or one reported by the deploy preflight)
-is published with the same command; `mailing/email_layouts/dtc_common.html`
+Publish a missing layout with the same command. `mailing/email_layouts/dtc_common.html`
 is the starter for the common DataTalks.Club design.
 
 ### Known gaps

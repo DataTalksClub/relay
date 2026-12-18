@@ -27,6 +27,7 @@ TARGETS = {
 # then passed on the real run as well.
 LAYOUT_POLICY_FLAG = "--layout-policy"
 LAYOUT_POLICY_READ_ONLY = "read-only"
+SCHEMA_ONLY_DESCRIPTION = "Schema and ownership only."
 
 
 def inspect_runtime(environment, run=subprocess.run):
@@ -120,7 +121,7 @@ def run_step(run, step, args, secrets, **kwargs):
 
 
 def require_read_only_layouts(run, docker, image, env_file, secrets):
-    """Fail closed unless the candidate's db_preflight accepts --layout-policy read-only."""
+    """Reject preflights that depend on live client configuration before granting DB access."""
     result = run_step(
         run,
         "candidate layout-policy probe",
@@ -132,7 +133,11 @@ def require_read_only_layouts(run, docker, image, env_file, secrets):
     if offered not in (result.stdout or ""):
         raise ValueError(
             "candidate image predates CLI-owned email layouts (its db_preflight rewrites layout rows); "
-            "refusing to run it against the database. Promote a release that validates layouts instead."
+            "refusing to run it against the database. Promote an image with schema-only preflight."
+        )
+    if SCHEMA_ONLY_DESCRIPTION not in (result.stdout or ""):
+        raise ValueError(
+            "candidate preflight still checks client configuration; promote an image with schema-only preflight."
         )
 
 
