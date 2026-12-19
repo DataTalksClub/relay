@@ -65,11 +65,21 @@ def acceptance_gap(client, now, policy):
     baseline = messages.filter(created_at__gte=now - timedelta(days=7)).count()
     if baseline < max(1, policy["min_daily"] * 7):
         return None
+    # Tell "caller stopped sending" apart from "sends fail before acceptance":
+    # API calls the middleware counted since the last acceptance. Counters
+    # expire after a day, so a longer gap only reports its last 24 hours. The
+    # minute holding the last acceptance is excluded: it counts that request.
+    window_start = max(latest, now - timedelta(days=1))
+    attempts = TransactionalRequestMinute.objects.filter(
+        client=client, minute__gt=window_start.replace(second=0, microsecond=0), minute__lte=now,
+    ).aggregate(total=Sum("total"), errors=Sum("errors"))
     return {
         "kind": "acceptance_gap", "client_id": client.pk,
         "baseline_count": baseline, "expected_hour_count": expected_count,
         "threshold_minutes": threshold_minutes,
         "gap_minutes": int((now - latest).total_seconds() / 60),
+        "requests_in_gap": attempts["total"] or 0,
+        "errors_in_gap": attempts["errors"] or 0,
     }
 
 

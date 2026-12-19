@@ -52,6 +52,25 @@ page. An explicitly configured quiet hour suppresses the gap check until a
 full active hour has elapsed. With a healthy scheduler, detection is at the
 60-minute threshold plus at most one 15-second scheduler tick.
 
+An `acceptance_gap` payload also carries `requests_in_gap` and
+`errors_in_gap`: the client's API calls counted by the monitor middleware after
+the minute of its last acceptance (at most the last 24 hours, the counter
+retention). `requests_in_gap: 0` means the caller sent nothing: either it
+stopped or it simply had nothing to send. Non-zero errors mean sends are
+failing before acceptance, so investigate Relay. Calls rejected at the edge
+never reach the middleware, so zero requests does not rule out an edge
+failure. Check the caller's own log.
+
+Event-driven callers produce expected gaps. Client 7 (`contabo-monitors`) sends
+only `coolify-healthcheck` incident mail (FAIL, hourly ESCALATION, RECOVERED)
+and the 07:00 UTC ops digest. A long incident's hourly escalations set a
+1/hour weekly baseline, so the first quiet day after the incident closes pages
+`acceptance_gap`. Example: 2026-12-19 10:00Z, after the `dump-cmp` incident
+recovered at 2026-12-18 22:20Z. Confirm that every `ALERT ... via=relay` line
+in `/var/log/coolify-healthcheck.log` on contabo-b has a matching acceptance.
+Then the gap is expected. It resolves on the client's next accepted message,
+usually the next digest.
+
 `RELAY_TRANSACTIONAL_MONITOR_CLIENTS` is JSON keyed by numeric client ID, e.g.
 `{"2":{"min_daily":10,"timezone":"Europe/Berlin","quiet_hours":[0,1,2,3,4,5],"error_percent":20,"min_requests":5,"min_requests_4xx":20}}`.
 Use `enabled:false` for a client to disable its checks. Relay-side HTTP 5xx page

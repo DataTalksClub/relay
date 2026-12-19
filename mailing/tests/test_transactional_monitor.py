@@ -101,6 +101,25 @@ def test_high_volume_same_hour_stop_pages_once_and_resolves(client_record):
     assert monitor.send_monitor_alert.call_count == 2
 
 
+def test_gap_reports_api_attempts_since_last_acceptance(client_record):
+    last = datetime(2026, 10, 22, 2, 21, 16, tzinfo=UTC)
+    seed_history(client_record, last)
+    now = last + timedelta(hours=2)
+    seed_expected_hour(client_record, now, count=3)
+
+    # No API calls at all: the caller stopped sending.
+    silent = monitor.client_alerts(client_record, now)[0]
+    assert (silent["requests_in_gap"], silent["errors_in_gap"]) == (0, 0)
+
+    # Calls before the last acceptance do not count; failing calls after it do.
+    TransactionalRequestMinute.objects.create(
+        client=client_record, minute=last - timedelta(minutes=5), total=7, errors=0)
+    TransactionalRequestMinute.objects.create(
+        client=client_record, minute=last + timedelta(minutes=30), total=4, errors=4)
+    failing = monitor.client_alerts(client_record, now)[0]
+    assert (failing["requests_in_gap"], failing["errors_in_gap"]) == (4, 4)
+
+
 def test_sparse_same_hour_rate_uses_longer_gap_threshold(client_record):
     last = datetime(2026, 10, 22, 2, 21, 16, tzinfo=UTC)
     seed_history(client_record, last)

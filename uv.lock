@@ -2,10 +2,6 @@ version = 1
 revision = 3
 requires-python = ">=3.12"
 
-[options]
-exclude-newer = "2026-12-08T16:29:41.574052604Z"
-exclude-newer-span = "P7D"
-
 [[package]]
 name = "asgiref"
 version = "3.11.1"
