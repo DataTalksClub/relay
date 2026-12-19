@@ -385,6 +385,7 @@ def test_concurrent_gap_checkers_send_only_once(client_obj, contact_obj, templat
 
 def _reset_sns_gap_state(monkeypatch):
     monkeypatch.setattr(ses_monitor_module, "_pending_sns_gap", None)
+    monkeypatch.setattr(ses_monitor_module, "_pending_dlq_since", None)
     monkeypatch.setattr(ses_monitor_module, "_last_alert_by_kind", {})
 
 
@@ -808,8 +809,71 @@ def test_metric_outage_cannot_discard_independently_proven_dlq_fault(monkeypatch
     cw.get_metric_statistics.side_effect = RuntimeError('unavailable')
     sent = []
     monkeypatch.setattr(ses_monitor_module, 'send_monitor_alert', lambda payload, **kw: sent.append(payload))
-    alerts = check_ses_delivery_gap(now=timezone.now(), cw_client=cw)
+    now = timezone.now()
+    assert check_ses_delivery_gap(now=now, cw_client=cw) == []
+    alerts = check_ses_delivery_gap(now=now + timedelta(seconds=60), cw_client=cw)
     assert [a['kind'] for a in alerts] == ['ses_sqs_dlq_nonempty']
+    assert len(sent) == 1
+
+
+def _dlq_reads(monkeypatch, depths):
+    """Feed one transport result per guard run: a DLQ depth, or 0 for an empty DLQ."""
+    reads = iter(depths)
+    monkeypatch.setattr(ses_monitor_module, 'report_ses_outcome_gap', lambda *a, **kw: None)
+    monkeypatch.setattr(ses_monitor_module, 'check_sns_persisted_gap', lambda *a, **kw: None)
+
+    def transport(*a, **kw):
+        depth = next(reads)
+        return [{'kind': 'ses_sqs_dlq_nonempty', 'queue': 'ses-dlq', 'depth': depth}] if depth else []
+
+    monkeypatch.setattr(ses_monitor_module, 'check_ses_transport_health', transport)
+    sent = []
+    monkeypatch.setattr(ses_monitor_module, 'send_monitor_alert', lambda payload, **kw: sent.append(payload))
+    return sent
+
+
+@pytest.mark.django_db
+def test_single_transient_dlq_depth_read_does_not_page(monkeypatch, caplog):
+    # 2026-12-19: one approximate read said depth 1; the DLQ was empty on every later read.
+    _reset_sns_gap_state(monkeypatch)
+    sent = _dlq_reads(monkeypatch, [1, 0, 0])
+    now = timezone.now()
+    for offset in (0, 40, 80):
+        assert check_ses_delivery_gap(now=now + timedelta(seconds=offset)) == []
+    assert sent == []
+    assert 'relay_ses_dlq_pending' in caplog.text
+    assert 'relay_ses_dlq_unconfirmed' in caplog.text
+
+
+@pytest.mark.django_db
+def test_persistent_dlq_message_pages_once_confirmed(monkeypatch):
+    _reset_sns_gap_state(monkeypatch)
+    sent = _dlq_reads(monkeypatch, [1, 1, 1])
+    now = timezone.now()
+    assert check_ses_delivery_gap(now=now) == []
+    assert check_ses_delivery_gap(now=now + timedelta(seconds=40)) == []
+    alerts = check_ses_delivery_gap(now=now + timedelta(seconds=80))
+    assert [(a['kind'], a['depth']) for a in alerts] == [('ses_sqs_dlq_nonempty', 1)]
+    assert [a['kind'] for a in sent] == ['ses_sqs_dlq_nonempty']
+
+
+@pytest.mark.django_db
+def test_dlq_confirmation_restarts_after_an_empty_read(monkeypatch):
+    _reset_sns_gap_state(monkeypatch)
+    sent = _dlq_reads(monkeypatch, [1, 0, 1, 1])
+    now = timezone.now()
+    for offset in (0, 40, 80):
+        assert check_ses_delivery_gap(now=now + timedelta(seconds=offset)) == []
+    assert [a['kind'] for a in check_ses_delivery_gap(now=now + timedelta(seconds=140))] == ['ses_sqs_dlq_nonempty']
+    assert len(sent) == 1
+
+
+@pytest.mark.django_db
+def test_forced_check_pages_dlq_without_confirmation(monkeypatch):
+    _reset_sns_gap_state(monkeypatch)
+    sent = _dlq_reads(monkeypatch, [2])
+    alerts = check_ses_delivery_gap(now=timezone.now(), force=True)
+    assert [(a['kind'], a['depth']) for a in alerts] == [('ses_sqs_dlq_nonempty', 2)]
     assert len(sent) == 1
 
 

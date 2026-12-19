@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 _last_alert_by_kind = {}
 _pending_sns_gap = None
+_pending_dlq_since = None
 
 
 def get_sns_metric_count(topic_name, start_time, end_time, metric, *, client=None):
@@ -396,6 +397,38 @@ def check_sns_persisted_gap(now=None, *, cw_client=None, topic_name=None, window
     return None
 
 
+def _confirm_dlq_nonempty(alerts, now, *, force=False):
+    """Page a nonempty SES DLQ only when a later guard run still sees it.
+
+    SQS queue-depth attributes are approximate: on 2026-12-19 one read
+    returned depth 1 for an empty DLQ whose per-minute CloudWatch depth,
+    receive and delete metrics all stayed 0. Nothing consumes the DLQ, so a
+    real dead letter stays put and pages one confirmation interval later.
+    force=True bypasses the confirmation for manual verification.
+    """
+    global _pending_dlq_since
+    dlq_alerts = [alert for alert in alerts if alert["kind"] == "ses_sqs_dlq_nonempty"]
+    if not dlq_alerts:
+        if _pending_dlq_since is not None:
+            logger.info("relay_ses_dlq_unconfirmed kind=ses_sqs_dlq_nonempty")
+        _pending_dlq_since = None
+        return alerts
+    if force:
+        _pending_dlq_since = None
+        return alerts
+    confirm_seconds = getattr(settings, "RELAY_SES_DLQ_CONFIRM_SECONDS", 60)
+    if _pending_dlq_since is None:
+        _pending_dlq_since = now
+    if (now - _pending_dlq_since) >= timedelta(seconds=confirm_seconds):
+        return alerts
+    logger.warning(
+        "relay_ses_dlq_pending kind=ses_sqs_dlq_nonempty queue=%s depth=%s",
+        dlq_alerts[0].get("queue"),
+        dlq_alerts[0].get("depth"),
+    )
+    return [alert for alert in alerts if alert["kind"] != "ses_sqs_dlq_nonempty"]
+
+
 def check_ses_delivery_gap(*, now=None, force=False, cw_client=None, test=False):
     """Run SES delivery guard checks and emit alerts via ops alert path.
 
@@ -413,7 +446,7 @@ def check_ses_delivery_gap(*, now=None, force=False, cw_client=None, test=False)
     if not getattr(settings, "RELAY_SES_MONITOR_ENABLED", True) and not force:
         return []
 
-    alerts = check_ses_transport_health(now, cw_client=cw_client)
+    alerts = _confirm_dlq_nonempty(check_ses_transport_health(now, cw_client=cw_client), now, force=force)
     sent_alerts = []
     try:
         outcome_gap = report_ses_outcome_gap(now, test=test)

@@ -541,6 +541,12 @@ Before durable ingress, separate checks page SNS terminal delivery failures,
 nonempty SES DLQ depth, and a source backlog whose oldest-message age is at least
 five minutes. They use the existing runtime `cloudwatch:GetMetricStatistics`
 and `sqs:GetQueueAttributes` permissions; no queue receives/deletes are needed.
+SQS depth attributes are approximate, so a nonempty SES DLQ pages only when a
+guard run at least `RELAY_SES_DLQ_CONFIRM_SECONDS` (default 60) after the first
+sighting still reads it nonempty; the first sighting logs
+`relay_ses_dlq_pending` and an empty re-read logs `relay_ses_dlq_unconfirmed`.
+Nothing consumes the DLQ, so a real dead letter still pages one interval later;
+`force` bypasses the confirmation.
 Pages carry the emitting container, immutable image tag, and source SHA.
 
 Outcome gaps use the send timestamp (creation time only for legacy rows) and
