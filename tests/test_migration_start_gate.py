@@ -184,3 +184,50 @@ def test_image_entrypoint_only_launches_application_after_success(tmp_path, migr
     assert result.returncode == migration_status
     assert events.read_text().splitlines() == (["migration", "application"] if migration_status == 0 else ["migration"])
     assert 'ENTRYPOINT ["/bin/sh", "/app/scripts/container-entrypoint.sh"]' in (root / "Dockerfile").read_text()
+
+
+def test_image_entrypoint_refreshes_heartbeat_during_and_after_migration_gate(tmp_path):
+    heartbeat = tmp_path / "relay-db-heartbeat"
+    python = tmp_path / "python"
+    python.write_text(
+        '#!/bin/sh\n'
+        'test "$1" = /app/manage.py && test "$2" = migrate_before_start || exit 99\n'
+        'stat -c %Y "$RELAY_DB_HEARTBEAT_FILE" > "$MTIME_BEFORE"\n'
+        'sleep 1.2\n'
+        'stat -c %Y "$RELAY_DB_HEARTBEAT_FILE" > "$MTIME_DURING"\n'
+        'sleep 1.0\n'
+        'exit 0\n'
+    )
+    python.chmod(0o755)
+    before = tmp_path / "before"
+    during = tmp_path / "during"
+    after = tmp_path / "after"
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [
+            "/bin/sh",
+            str(root / "scripts/container-entrypoint.sh"),
+            "/bin/sh",
+            "-c",
+            'stat -c %Y "$RELAY_DB_HEARTBEAT_FILE" > "$MTIME_AFTER"',
+        ],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "RELAY_DB_HEARTBEAT_FILE": str(heartbeat),
+            "RELAY_STARTUP_HEARTBEAT_INTERVAL_SECS": "1",
+            "RELAY_STARTUP_HEARTBEAT_TICKS": "1",
+            "MTIME_BEFORE": str(before),
+            "MTIME_DURING": str(during),
+            "MTIME_AFTER": str(after),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    t_before = int(before.read_text().strip())
+    t_during = int(during.read_text().strip())
+    t_after = int(after.read_text().strip())
+    assert t_during > t_before
+    assert t_after > t_during

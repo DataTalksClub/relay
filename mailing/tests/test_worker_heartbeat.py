@@ -120,6 +120,7 @@ def test_dev_worker_healthchecks_are_shell_file_age_checks():
         assert "worker_healthcheck" not in command
         assert "stat -c %Y /tmp/relay-db-heartbeat" in command
         assert healthcheck["interval"] == "15s"
+        assert healthcheck["timeout"] == "15s"
         assert healthcheck["retries"] == 1
 
     assert services["campaign-worker"]["stop_grace_period"] == "40s"
