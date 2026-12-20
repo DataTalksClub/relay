@@ -42,7 +42,9 @@ services:
     healthcheck:
       test: ["CMD", "python", "/app/scripts/relay_pgbouncer.py", "check"]
       interval: 10s
-      timeout: 8s
+      # On contended Contabo hosts, Docker exec and psycopg import can take
+      # over 30s even when both backend queries complete in milliseconds.
+      timeout: 45s
       retries: 5
       start_period: 15s
 
