@@ -538,7 +538,13 @@ def send_transactional_email_to_transient_recipient_list_for_client(data, authen
                 idempotent_replay_count += 1
                 continue
 
-            contact, _ = upsert_contact(member["email"])
+            # A send only needs the contact's identity and preferences. Updating
+            # existing contacts would hold exclusive row locks until the entire
+            # batch commits and block concurrent batches with shared recipients.
+            contact, _ = Contact.objects.get_or_create(
+                normalized_email=normalize_email(member["email"]),
+                defaults={"email": member["email"]},
+            )
             message_payload = {
                 "email": member["email"],
                 "template_key": template.key,

@@ -1,11 +1,13 @@
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from importlib import import_module
 
 import pytest
 from django.apps import apps
 from django.contrib import admin
+from django.db import connection, connections, transaction
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -1198,6 +1200,47 @@ def test_transient_recipient_list_send_renders_members_without_persisting_list(
     assert enqueued == []
     assert len(batches) == 1
     assert batches[0][0] == [messages[0].id]
+
+
+def test_transient_send_does_not_wait_for_existing_contact_write(
+    client, audience, api_client_record, template, contact, monkeypatch
+):
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row locks")
+
+    batches = []
+    monkeypatch.setattr(
+        "mailing.services.transactional.enqueue_transactional_email_batch",
+        lambda message_ids, **kwargs: batches.append(message_ids),
+    )
+    payload = {
+        "audience": audience.slug,
+        "client": api_client_record.slug,
+        "template_key": template.key,
+        "idempotency_key": "deadline-reminder:homework:1:24h",
+        "members": [{"source_object_key": "learner:1", "email": contact.email.upper()}],
+    }
+
+    def submit():
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SET lock_timeout = '500ms'")
+            return post_transient_recipient_list_transactional(client, payload)
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=1) as executor, transaction.atomic():
+        # A non-key update allows foreign-key references but blocks the
+        # SELECT FOR UPDATE issued by Contact.update_or_create().
+        Contact.objects.select_for_update(no_key=True).get(pk=contact.pk)
+        response = executor.submit(submit).result(timeout=10)
+
+    assert response.status_code == 202
+    message = TransactionalMessage.objects.get()
+    assert message.contact_id == contact.pk
+    assert batches == [[message.pk]]
+    contact.refresh_from_db()
+    assert contact.email == "reconcile@example.com"
 
 
 def test_transactional_send_uses_client_default_sender(client, api_client_record, template, monkeypatch):
