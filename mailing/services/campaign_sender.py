@@ -250,8 +250,8 @@ class _BatchContext:
 
     Loaded once: the campaign row carries the ~80 KB body, and the sender
     resolution costs queries, so reloading them for each of 500 recipients was
-    measurable GIL-held CPU. Status/schedule are still re-read under the row
-    lock for every recipient.
+    measurable GIL-held CPU. Every recipient still goes through a fresh
+    campaign-state check.
     """
 
     def __init__(self, campaign_id):
@@ -264,7 +264,19 @@ class _BatchContext:
         self.merge_names = merge_var_names(self.campaign)
 
 
-SEND_PHASES = ("lock_sql", "render_mime", "limiter_wait", "ses_call", "commit")
+SEND_PHASES = (
+    "claim_sql",
+    "claim_checkout",
+    "claim_prepare",
+    "claim_commit",
+    "gate_wait",
+    "gate_checkout",
+    "gate_query",
+    "render_mime",
+    "limiter_wait",
+    "ses_call",
+    "commit",
+)
 
 
 class CampaignSendInterrupted(RetryableCampaignSendError):
@@ -319,12 +331,19 @@ class CampaignSendResult:
 _Gate = namedtuple("_Gate", "status halted scheduled_at")
 
 
-def _send_gate(campaign_id):
+def _send_gate(campaign_id, timing=None):
     """One lock-free read before every SES call: status, halt flag, schedule."""
     try:
+        if timing is not None:
+            started = time.perf_counter()
+            connection.ensure_connection()
+            query_started = time.perf_counter()
+            timing["gate_checkout"] = query_started - started
         row = Campaign.objects.filter(pk=campaign_id).values_list("status", "send_halted_at", "scheduled_at").first()
     finally:
         release_pooled_connection()
+        if timing is not None and "gate_checkout" in timing:
+            timing["gate_query"] = time.perf_counter() - query_started
     if row is None:
         raise CampaignSenderError(f"campaign {campaign_id} does not exist")
     return _Gate(row[0], row[1] is not None, row[2])
@@ -342,19 +361,22 @@ class _SharedGate:
 
     def __init__(self, campaign_id, read=None):
         self.campaign_id = campaign_id
-        self.read_gate = read or _send_gate
+        self.read_gate = read
         self.cond = threading.Condition()
         self.started = 0
         self.done = 0
         self.running = False
         self.outcome = None  # (gate, exception) of read number ``done``
 
-    def read(self):
+    def read(self, timing=None):
+        started = time.perf_counter()
         with self.cond:
             need = self.started + 1
             while True:
                 if self.done >= need:
                     gate, exc = self.outcome
+                    if timing is not None:
+                        timing["gate_wait"] = time.perf_counter() - started
                     if exc is not None:
                         raise exc
                     return gate
@@ -366,7 +388,10 @@ class _SharedGate:
                 self.cond.wait()
         gate = exc = None
         try:
-            gate = self.read_gate(self.campaign_id)
+            if self.read_gate is None:
+                gate = _send_gate(self.campaign_id, timing)
+            else:
+                gate = self.read_gate(self.campaign_id)
         except Exception as error:  # noqa: BLE001 - re-raised to every caller of this read
             exc = error
         with self.cond:
@@ -374,6 +399,11 @@ class _SharedGate:
             self.done = seq
             self.outcome = (gate, exc)
             self.cond.notify_all()
+        if timing is not None:
+            # Only the leader records checkout and query time. Followers
+            # record their own wait, including time blocked on the read.
+            read_seconds = timing.get("gate_checkout", 0.0) + timing.get("gate_query", 0.0)
+            timing["gate_wait"] = time.perf_counter() - started - read_seconds
         if exc is not None:
             raise exc
         return gate
@@ -609,7 +639,7 @@ def _release_claims(recipient_ids, owner, *, error="", skipped_reason=""):
     )
 
 
-def _claim_chunk(campaign_id, recipient_ids, owner):
+def _claim_chunk(campaign_id, recipient_ids, owner, timing):
     """PENDING -> SENDING for the ids, in one autocommit UPDATE; returns (rows, tokens).
 
     Tokens are minted here, once. A row that SES accepted keeps these hashes forever, so
@@ -634,6 +664,7 @@ def _claim_chunk(campaign_id, recipient_ids, owner):
                 updated_at=now,
             )
         )
+    started = time.perf_counter()
     values_update(
         CampaignRecipient,
         objs,
@@ -654,6 +685,7 @@ def _claim_chunk(campaign_id, recipient_ids, owner):
             campaign_id=campaign_id, claim_owner=owner, status=CampaignRecipientStatus.SENDING
         ).select_related("contact")
     )
+    timing["claim_sql"] = time.perf_counter() - started
     return rows, tokens
 
 
@@ -795,8 +827,8 @@ class _BatchRun:
         self.stop.set()
 
     def _process_chunk(self, ids):
-        gate_started = time.perf_counter()
-        gate = self.gate.read()
+        chunk_timing = {}
+        gate = self.gate.read(chunk_timing)
         _check_gate_sendable(self.campaign_id, gate)
         if gate.halted:
             self._halt()  # unclaimed rows simply stay PENDING (pause is resumable)
@@ -808,10 +840,12 @@ class _BatchRun:
         # durably (synchronous_commit forced on whatever the role default is): a row is
         # either PENDING with no fingerprint, or SENDING with its fingerprint RESERVED,
         # before any SES call. One commit per chunk instead of two.
+        claim_started = time.perf_counter()
         with transaction.atomic():
+            entered = time.perf_counter()
+            chunk_timing["claim_checkout"] = entered - claim_started
             set_local_sync_commit()
-            rows, tokens = _claim_chunk(self.campaign_id, ids, owner)
-            sql_share = (time.perf_counter() - gate_started) / max(1, len(rows))
+            rows, tokens = _claim_chunk(self.campaign_id, ids, owner, chunk_timing)
             for row in rows:
                 row.campaign = campaign
             reasons = _suppression_reasons(rows, campaign) if rows else {}
@@ -832,7 +866,11 @@ class _BatchRun:
                     sendable.append(row)
             merge_values = self._merge_values(sendable)
             sendable = self._reserve_content(sendable, merge_values, campaign, deferred)
+            commit_started = time.perf_counter()
+            chunk_timing["claim_prepare"] = commit_started - entered - chunk_timing["claim_sql"]
         release_pooled_connection()
+        chunk_timing["claim_commit"] = time.perf_counter() - commit_started
+        chunk_share = {phase: seconds / max(1, len(rows)) for phase, seconds in chunk_timing.items()}
         for _ in range(len(ids) - len(rows)):
             self.outcomes.append("skipped")  # already claimed/terminal: not ours to send
         for done in deferred:
@@ -842,9 +880,8 @@ class _BatchRun:
         try:
             for index, row in enumerate(sendable):  # noqa: B007 - index is read by the handler below
                 delivered = False
-                started = time.perf_counter()
-                gate = self.gate.read()  # fresh halt/cancel check before EVERY SES call
-                gate_seconds = time.perf_counter() - started
+                timing = {}
+                gate = self.gate.read(timing)  # fresh halt/cancel check before EVERY SES call
                 if self.stop.is_set() or _shutdown.is_set() or gate.halted:
                     _release_claims([r.pk for r in sendable[index:]], owner)
                     if gate.halted:
@@ -856,7 +893,8 @@ class _BatchRun:
                     for rest_row in sendable[index:]:
                         self._finish(_Done(rest_row, "skipped", error="campaign_cancelled"))
                     return
-                timing = {"lock_sql": sql_share + gate_seconds}
+                for phase, seconds in chunk_share.items():
+                    timing[phase] = timing.get(phase, 0.0) + seconds
                 result = _deliver_campaign_recipient(
                     row,
                     self.ses,

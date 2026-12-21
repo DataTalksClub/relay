@@ -25,7 +25,19 @@ from mailing.services.campaign_sender import send_campaign_batch
 pytestmark = pytest.mark.django_db
 
 
-SEND_PHASES = ("lock_sql", "render_mime", "limiter_wait", "ses_call", "commit")
+SEND_PHASES = (
+    "claim_sql",
+    "claim_checkout",
+    "claim_prepare",
+    "claim_commit",
+    "gate_wait",
+    "gate_checkout",
+    "gate_query",
+    "render_mime",
+    "limiter_wait",
+    "ses_call",
+    "commit",
+)
 # SQLite: 9 after, 10 before (the second recipient SELECT ... FOR UPDATE in tokens.py).
 # PostgreSQL adds the one FOR SHARE campaign lock query per email to both.
 # The hard-stop halt flag adds one indexed PK SELECT per email (the drain-loop
