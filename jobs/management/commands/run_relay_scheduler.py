@@ -54,14 +54,22 @@ class Command(BaseCommand):
         db_retry.record_db_heartbeat()
 
     def _run_single_pass(self):
+        # Pulse between operational/monitoring steps too: under burst DB/IO
+        # contention, the sum of all steps can exceed the 105s container
+        # healthcheck TTL even when each individual step is healthy.
         expired = fail_expired_leases()
         recovered = recover_unenqueued_jobs()
         fired = run_due_schedules()
+        self._pulse_heartbeat()
         campaigns = dispatch_due_campaigns()
+        self._pulse_heartbeat()
         fail_stale_campaign_tasks()
         recover_campaign_db_batches()
+        self._pulse_heartbeat()
         expire_stale_claims()
+        self._pulse_heartbeat()
         reconcile_unknown_recipients()
+        self._pulse_heartbeat()
         # Independent early-SES recovery: bounded fair passes outside sender
         # transactions. Never fails the scheduler pass; metrics are logged
         # inside reconcile_early_ses_events.
@@ -69,9 +77,13 @@ class Command(BaseCommand):
             reconcile_early_ses_events()
         except Exception:  # noqa: BLE001 - early recovery must not stall the scheduler
             logger.exception("relay_scheduler_early_ses_sweep_failed")
+        self._pulse_heartbeat()
         alert_stuck_transactional_messages()
+        self._pulse_heartbeat()
         check_transactional_health()
+        self._pulse_heartbeat()
         check_ses_delivery_gap()
+        self._pulse_heartbeat()
         # Monitoring must never take down the loop: a complaint aggregate that
         # hits a statement timeout during a large send used to propagate out
         # of the pass, kill the scheduler process, and restart the container
