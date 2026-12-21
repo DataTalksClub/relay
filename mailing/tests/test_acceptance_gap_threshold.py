@@ -1,0 +1,54 @@
+from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
+
+import pytest
+
+from mailing.models import Client, Organization, TransactionalMessage
+from mailing.services import transactional_monitor as monitor
+from mailing.tests.test_transactional_monitor import seed_expected_hour, seed_history
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture(autouse=True)
+def isolate_monitor(monkeypatch, settings):
+    monkeypatch.setattr(monitor, "_last_check", None)
+    settings.RELAY_TRANSACTIONAL_MONITOR_ENABLED = True
+    settings.RELAY_TRANSACTIONAL_MONITOR_CLIENTS = {}
+    monkeypatch.setattr(monitor, "send_monitor_alert", Mock())
+
+
+@pytest.fixture
+def client_record():
+    org = Organization.objects.create(name="Test", slug="test-gap")
+    return Client.objects.create(organization=org, name="Hetzner Maintenance", slug="hetzner-gap")
+
+
+def test_sparse_hour_five_messages_keeps_60_minute_floor(client_record):
+    # Replay of 2026-12-21T09:00:29Z client 6 false alert: expected_hour_count=5
+    # previously dropped threshold_minutes to 36 and paged on a normal 45m gap.
+    last = datetime(2026, 12, 21, 8, 15, 1, tzinfo=UTC)
+    seed_history(client_record, last)
+    at_45m = last + timedelta(minutes=45, seconds=28)
+    seed_expected_hour(client_record, at_45m, count=5)
+
+    assert monitor.client_alerts(client_record, at_45m) == []
+
+    at_61m = last + timedelta(minutes=61)
+    alerts = monitor.client_alerts(client_record, at_61m)
+    assert len(alerts) == 1
+    assert alerts[0]["kind"] == "acceptance_gap"
+    assert alerts[0]["threshold_minutes"] == 60
+    assert alerts[0]["gap_minutes"] == 61
+
+
+def test_high_rate_hour_twelve_messages_uses_15_minute_floor(client_record):
+    last = datetime(2026, 12, 21, 8, 15, 0, tzinfo=UTC)
+    seed_history(client_record, last)
+    at_16m = last + timedelta(minutes=16)
+    seed_expected_hour(client_record, at_16m, count=12)
+
+    alerts = monitor.client_alerts(client_record, at_16m)
+    assert len(alerts) == 1
+    assert alerts[0]["threshold_minutes"] == 15
+    assert TransactionalMessage.objects.filter(client=client_record).count() == 112
