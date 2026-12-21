@@ -14,7 +14,7 @@
 #                      campaign batches, so a blast cannot delay account mail)
 #   campaign-worker[-2..8]  django.tasks DB workers on queue "campaign" (8
 #                      replicas sharing the global Postgres SES token bucket at
-#                      RELAY_CAMPAIGN_SEND_RATE_PER_SECOND=220 aggregate; per-worker
+#                      RELAY_CAMPAIGN_SEND_RATE_PER_SECOND=240 aggregate; per-worker
 #                      concurrency derives from the same single setting)
 #   provider-events-worker[-2..3]  django.tasks DB workers on queue "provider-events" (3 capped
 #                      consumers; 6 saturated pg-relay's 100 slots mid-send) (SES/inbound)
@@ -366,7 +366,7 @@ services:
     # Consumer 1 of 8 on the campaign lane. Replicas are safe: tasks are
     # claimed with SELECT ... FOR UPDATE SKIP LOCKED, recipient rows are
     # claimed atomically, and the SES rate limiter is the shared Postgres
-    # token bucket (RELAY_CAMPAIGN_SEND_RATE_PER_SECOND=220 aggregate, the
+    # token bucket (RELAY_CAMPAIGN_SEND_RATE_PER_SECOND=240 aggregate, the
     # single speed knob; per-worker concurrency derives from it, no
     # RELAY_CAMPAIGN_SEND_CONCURRENCY override so the knob drives).
     # 8 processes x 1.0 CPU x 6 PG sockets = 8.0 CPU / 48 PG sockets total.
@@ -683,7 +683,7 @@ services:
         condition: service_healthy
     environment:
       RELAY_PGBOUNCER_HOST: relay-pgbouncer-prod
-    # A newsletter at 220/s emits ~440+ Send + Delivery notifications/s into SQS.
+    # A newsletter at 240/s emits ~480+ Send + Delivery notifications/s into SQS.
     # A single 0.4 CPU ingress saturated its CFS quota at ~100-167 events/s during
     # Weekly #308 (depth > 60k). Two 1.0 CPU replicas eliminate single-process GIL
     # contention and provide ~700-800 events/s burst drain (idle CPU ~0%).

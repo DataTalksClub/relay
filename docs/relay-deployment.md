@@ -598,21 +598,23 @@ cgroup memory events when available.
 
 ## Campaign capacity and PostgreSQL headroom
 
-The eight campaign workers each have 1 CPU / 1 GiB, ~28 sender threads (derived
-from the 220/s knob) and a
+The eight campaign workers each have 1 CPU / 1 GiB, 30 sender threads at 240/s and a
 process-wide psycopg pool capped at **six PgBouncer client sockets**, including the
 main worker and task heartbeat. Sender threads return their checkout before
 SES network calls and limiter sleeps. This caps all eight workers at 48 client
-sockets even while ~256 SES requests are in flight. The provider-events
+sockets with up to 240 sender threads. The provider-events
 lane is capped at 3 consumers (down from 6): with pg-relay at 100 slots, six
 replicas left no headroom mid-send. The single speed knob is
-`RELAY_CAMPAIGN_SEND_RATE_PER_SECOND` (default 220/s, below the SES 250/s
+`RELAY_CAMPAIGN_SEND_RATE_PER_SECOND` (default 240/s, below the SES 250/s
 limit): it drives both the limiter budget and the per-worker concurrency, and
 the retired `RELAY_SES_MAX_SEND_RATE` / stale `CONCURRENCY=32` exports can no
 longer cap it from below. These are CPU limits,
 not reserved cores. Idle pool sockets shrink after 30 seconds. Deployments
 without `RELAY_DB_POOL_MAX_SIZE` retain
 the twelve-thread safety cap. Never increase threads on an unpooled deployment.
+Batch logs separate recipient claim SQL and checkout from campaign gate wait,
+checkout and query time. Only the thread that reads campaign state records gate
+checkout and query time. Threads sharing the result record their own wait.
 
 `RELAY_DB_POOL_MAX_SIZE` is validated between 3 and 6; pooling sets
 `CONN_MAX_AGE=0` as required by Django. Never return a checkout inside an atomic

@@ -73,12 +73,11 @@ ACCOUNT_QUOTA_CACHE_SECONDS = 300.0
 # Short-lived in-process bulk token lease to avoid per-message Postgres row
 # contention across high-concurrency sender threads while preserving the global
 # Postgres budget, transactional reserve, and AIMD throttling feedback.
-# Lease sizing: at the 220/s account budget with 8 campaign workers, a 48-token
-# 1 s lease means each process hits the shared bucket row about twice a second
-# (~16 UPDATEs/s total) instead of on every message (~200/s); grants never
-# exceed the bucket refill, and a crashed process only loses its in-memory
-# tokens (under-send, never over-send).
+# When the bucket is busy, wait for a small refill instead of repeatedly
+# leasing single permits. Use the effective rate so a quota clamp or AIMD
+# penalty also shrinks the refill floor. A crashed worker loses its lease.
 _BULK_LEASE_TTL_SECONDS = 1.0
+_BULK_REFILL_SECONDS = 0.02
 _bulk_lease_lock = threading.Lock()
 _bulk_leases = {}
 
@@ -312,9 +311,8 @@ def _try_acquire_once(bucket, cost, max_cost, kind, config):
     Returns (granted_count, sleep_hint); a negative sleep_hint means the row
     moved under us (lost optimistic-concurrency race) and the caller should
     re-read. No transaction is held: the SELECT runs in autocommit and the
-    UPDATE only applies when the row still holds exactly the tokens we read, so
-    concurrent senders can never over-issue. Shortage performs no write at all
-    (the next attempt recomputes the refill from the stored timestamp).
+    UPDATE compares the balance, refill time and AIMD state with the read.
+    Shortage performs no write (the next attempt recomputes the refill).
     """
     row = SesRateLimitBucket.objects.filter(key=bucket).values(
         "tokens", "last_refill", "penalty_factor", "penalty_expires_at",
@@ -339,6 +337,8 @@ def _try_acquire_once(bucket, cost, max_cost, kind, config):
     )
     overdraft = config["reserve"] if kind == TRANSACTIONAL else 0.0
     needed = cost - overdraft
+    if max_cost > cost:
+        needed = min(max_cost, int(config["capacity"]), max(cost, int(rate * _BULK_REFILL_SECONDS)))
     if tokens < needed:
         deficit = needed - tokens
         return 0, deficit / rate if rate > 0 else config["poll_interval"]
@@ -352,7 +352,7 @@ def _try_acquire_once(bucket, cost, max_cost, kind, config):
     if recovered:
         update_fields["penalty_factor"] = 1.0
         update_fields["penalty_expires_at"] = None
-    updated = SesRateLimitBucket.objects.filter(key=bucket, tokens=row["tokens"]).update(**update_fields)
+    updated = SesRateLimitBucket.objects.filter(key=bucket, **row).update(**update_fields)
     if not updated:
         return 0, -1.0
     return take, 0.0

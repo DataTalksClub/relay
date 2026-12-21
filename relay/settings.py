@@ -527,12 +527,12 @@ DEDUPE_RETENTION_DAYS = int_env("RELAY_DEDUPE_RETENTION_DAYS", default=90)
 
 # Global account-wide SES token bucket (mailing/ses_rate_limiter.py): every SES
 # send path acquires a permit here, so K sender processes share one budget.
-# Single speed knob: RELAY_CAMPAIGN_SEND_RATE_PER_SECOND (default 220/s, below
+# Single speed knob: RELAY_CAMPAIGN_SEND_RATE_PER_SECOND (default 240/s, below
 # the SES MaxSendRate of 250/s). It drives both the limiter budget and the
 # per-worker sender concurrency (see CAMPAIGN_SEND_CONCURRENCY below), so one
 # Relay setting controls the whole send speed. Legacy per-lane caps
 # (RELAY_SES_MAX_SEND_RATE) are retired and ignored; a stale value only warns.
-CAMPAIGN_SEND_RATE_PER_SECOND = float_env("RELAY_CAMPAIGN_SEND_RATE_PER_SECOND", default=220.0)
+CAMPAIGN_SEND_RATE_PER_SECOND = float_env("RELAY_CAMPAIGN_SEND_RATE_PER_SECOND", default=240.0)
 SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND = float_env(
     "RELAY_SES_ACCOUNT_MAX_SEND_RATE",
     default=CAMPAIGN_SEND_RATE_PER_SECOND,
@@ -590,7 +590,7 @@ CAMPAIGN_SYNC_QUEUE_MAX_RECIPIENTS = int_env("RELAY_CAMPAIGN_SYNC_QUEUE_MAX_RECI
 # still render per recipient while forcing a rewrite of per-recipient error
 # classification and duplicate guards. Raising concurrency keeps identical
 # delivery semantics. Prod runs 8 campaign workers x ~28 (~224 in flight),
-# which covers the 220/s account budget at ~500 ms per SES call (Weekly #306
+# which covered the previous 220/s account budget at ~500 ms per SES call (Weekly #306
 # load proofs 358/359 held ~130/s at 8x25/pool 3; pool queueing and claim
 # commits were the remaining per-email cost).
 _CAMPAIGN_SEND_CONCURRENCY_ENV = int_env("RELAY_CAMPAIGN_SEND_CONCURRENCY", default=0)

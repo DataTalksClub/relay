@@ -17,6 +17,7 @@ from mailing.models import (
     Client,
     Contact,
     Organization,
+    SesRateLimitBucket,
     Subscription,
     SubscriptionStatus,
 )
@@ -56,11 +57,11 @@ def _make_campaign(emails, *, tag="ac"):
     return campaign, recipients
 
 
-def test_single_speed_setting_default_220_and_concurrency_floor():
-    assert float(settings.CAMPAIGN_SEND_RATE_PER_SECOND) == 220.0
-    assert float(settings.SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND) == 220.0
+def test_single_speed_setting_default_240_and_concurrency_floor():
+    assert float(settings.CAMPAIGN_SEND_RATE_PER_SECOND) == 240.0
+    assert float(settings.SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND) == 240.0
     # Concurrency derives from the same knob and can never drop below it.
-    assert int(settings.CAMPAIGN_SEND_CONCURRENCY) >= max(16, -(-220 // 8))
+    assert int(settings.CAMPAIGN_SEND_CONCURRENCY) >= 30
 
 
 @override_settings(CAMPAIGN_SEND_RATE_PER_SECOND=220.0, SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND=220.0)
@@ -136,7 +137,28 @@ def test_resume_keeps_owner_first():
     assert _prioritize_ids_by_email(campaign.id, ids)[0] == recipients[1].id
 
 
-def test_limiter_bulk_lease_covers_220_per_s():
-    # Bulk path: min(48, rate//5); at 220/s each process leases up to 44
-    # tokens per DB hit instead of one UPDATE per message (AC5).
-    assert min(48, 220 // 5) == 44
+@pytest.mark.parametrize(("capacity", "ses_rate", "lease_floor"), [(48, 250, 4), (2, 250, 2), (48, 40, 1)])
+@override_settings(SES_ACCOUNT_MAX_SEND_RATE_PER_SECOND=240.0)
+def test_bulk_refill_waits_for_small_lease(monkeypatch, capacity, ses_rate, lease_floor):
+    now = timezone.now()
+    monkeypatch.setattr(limiter.timezone, "now", lambda: now)
+    monkeypatch.setattr(limiter, "_discover_account_max_rate", lambda: ses_rate)
+    config = {**limiter.limiter_config(), "capacity": capacity}
+    bucket = SesRateLimitBucket.objects.create(
+        key=limiter.bucket_key(),
+        tokens=lease_floor - 1,
+        last_refill=now,
+        base_rate=240,
+        capacity=capacity,
+    )
+    granted, wait = limiter._try_acquire_once(bucket.key, 1, 48, limiter.BULK, config)
+    assert granted == 0
+    assert wait == pytest.approx(1 / min(240, ses_rate))
+    bucket.refresh_from_db()
+    assert bucket.tokens == lease_floor - 1
+    assert bucket.last_refill == now
+
+    SesRateLimitBucket.objects.filter(pk=bucket.pk).update(tokens=lease_floor)
+    assert limiter._try_acquire_once(bucket.key, 1, 48, limiter.BULK, config) == (lease_floor, 0)
+    bucket.refresh_from_db()
+    assert bucket.tokens == 0
