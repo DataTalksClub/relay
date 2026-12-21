@@ -35,3 +35,19 @@ def test_prod_compose_runs_at_least_ten_transactional_consumers():
         "campaign-worker-7",
         "campaign-worker-8",
     ]
+
+
+def test_prod_compose_scales_ses_webhooks_ingress_for_campaign_bursts():
+    services = yaml.safe_load(COMPOSE.read_text())["services"]
+    ses_ingress = {
+        name: svc
+        for name, svc in services.items()
+        if "drain_sqs_ingress" in svc.get("command", [])
+        and "ses-webhooks" in svc.get("command", [])
+    }
+    assert sorted(ses_ingress) == ["ses-ingress", "ses-ingress-2"]
+    assert sum(float(svc["cpus"]) for svc in ses_ingress.values()) >= 2.0
+    for name, svc in ses_ingress.items():
+        cmd = svc["command"]
+        assert "--concurrency" in cmd, name
+        assert int(cmd[cmd.index("--concurrency") + 1]) >= 24, name

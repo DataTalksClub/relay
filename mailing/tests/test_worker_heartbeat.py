@@ -132,17 +132,18 @@ def test_production_worker_heartbeats_and_resource_budget():
     services = yaml.safe_load((Path(__file__).parents[2] / "deploy/coolify/docker-compose.staging.yml").read_text())["services"]
     infrastructure_services = {"web", "relay-pgbouncer-prod", "postgres-connections-monitor"}
     workers = {name: service for name, service in services.items() if name not in infrastructure_services}
-    assert len(workers) == 32
+    assert len(workers) == 33
     dev_services = yaml.safe_load((Path(__file__).parents[2] / "deploy/coolify/docker-compose.dev.yml").read_text())["services"]
     dev_workers = {name: service for name, service in dev_services.items() if name not in {"web", "relay-pgbouncer-dev"}}
-    # Contabo has 16 vCPU: campaign ceilings now total 10 CPU (eight live
-    # workers x 1 CPU + one DEV x 2 CPU), while all other lane ceilings stay below 7 CPU.
+    # Contabo has 16 vCPU: campaign ceilings total 10 CPU (eight live workers x 1 CPU
+    # + one DEV x 2 CPU), while all other lane ceilings (including 2x 1.0 CPU
+    # ses-ingress replicas for 220/s newsletter bursts) stay below 8 CPU.
     # These are limits rather than reservations; idle lanes use near zero, and the
     # campaign workers are SES-latency-bound at ~0.7 CPU each (Weekly #306 load proof).
-    assert sum(float(service["cpus"]) for service in [*workers.values(), *dev_workers.values()]) <= 17
+    assert sum(float(service["cpus"]) for service in [*workers.values(), *dev_workers.values()]) <= 18
     other_workers = [s for name, s in workers.items() if not name.startswith("campaign-worker")]
     other_workers += [s for name, s in dev_workers.items() if not name.startswith("campaign-worker")]
-    assert sum(float(service["cpus"]) for service in other_workers) <= 7
+    assert sum(float(service["cpus"]) for service in other_workers) <= 8
     for name, service in workers.items():
         assert service["mem_limit"] == ("1g" if name.startswith("campaign-worker") else "512m")
         if name.startswith("campaign-worker"):
