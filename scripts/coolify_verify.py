@@ -79,6 +79,8 @@ FATAL_SUBSTRINGS = ("exited", "dead", "failed")
 # that is a real failure.
 DEFAULT_UNHEALTHY_GRACE_SECONDS = 300.0
 
+EPOCH_BASELINE = {"observed_at": "1970-01-01T00:00:00+00:00", "containers": []}
+
 
 def _status(app: dict) -> str:
     return str(app.get("status", "") or "")
@@ -331,6 +333,61 @@ def inspect_runtime(timeout=30):
     ]
     result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=timeout)
     return json.loads(result.stdout)
+
+
+def fetch_public_ready(public_ready_url: str, timeout: float = 15.0) -> dict | None:
+    """Fetch one uncached ``/health/ready`` payload, returning ``None`` on transient error."""
+    public_url = urlsplit(public_ready_url)
+    query = parse_qsl(public_url.query, keep_blank_values=True)
+    query.append(("relay_verify", str(time.time_ns())))
+    url = urlunsplit(public_url._replace(query=urlencode(query)))
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/json", "Cache-Control": "no-cache, no-store"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read() or b"{}")
+    except Exception:
+        return None
+
+
+def retry_already_converged(
+    run_attempt: int | str | None,
+    live_compose: dict,
+    wanted_compose: dict,
+    service: dict,
+    health_payload: dict | None,
+    snapshot: dict,
+    want_image: str,
+    want_tag: str,
+    want_sha: str,
+    *,
+    expected_digest: str | None = None,
+) -> bool:
+    """Return True only on a job retry when the target release is already fully live.
+
+    A fresh workflow run (``run_attempt <= 1``) always returns ``False`` so a
+    manual ``workflow_dispatch`` still forces replacement. On ``run_attempt > 1``
+    (e.g. a retry after a post-deploy step failed), skipping a redundant
+    ``POST /api/v1/deploy?force=true`` avoids recreating already-healthy
+    containers a second time on the same image tag and tripping
+    ``H5_container_restart_burst``.
+    """
+    try:
+        attempt = int(run_attempt or 1)
+    except (TypeError, ValueError):
+        return False
+    if attempt <= 1 or live_compose != wanted_compose:
+        return False
+    names = set((wanted_compose.get("services") or {}).keys())
+    if not names:
+        return False
+    svc_ok, _, svc_fatal = service_ready(service, want_image, health_payload, want_tag, want_sha)
+    if not svc_ok or svc_fatal:
+        return False
+    digests = {name: expected_digest for name in names} if expected_digest else None
+    rt_ok, _, rt_fatal = runtime_ready(snapshot, EPOCH_BASELINE, names, want_image, digests=digests)
+    return rt_ok and not rt_fatal
 
 
 def resolve_timeout() -> float:

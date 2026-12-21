@@ -178,6 +178,38 @@ jobs:
           print(f"Verified {image} at {digest}")
           PY
 
+      - name: Log in to read the candidate image
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify the privacy adapter from the candidate image
+        # Run offline against the built digest before touching the database or
+        # Coolify, and retry transient runner pull/containerd ingest races so a
+        # runner blip never forces a post-rollout job retry (Hub 8d5c6723).
+        env:
+          IMAGE_DIGEST: ${{ needs.build-and-push.outputs.image_digest }}
+        run: |
+          set -euo pipefail
+          image="${REGISTRY}/${IMAGE_NAME}@${IMAGE_DIGEST}"
+          pulled=0
+          for delay in 5 15 0; do
+            if docker pull "$image"; then
+              pulled=1
+              break
+            fi
+            if [[ "$delay" -gt 0 ]]; then
+              echo "Retrying candidate image pull in ${delay}s..." >&2
+              sleep "$delay"
+            fi
+          done
+          test "$pulled" -eq 1
+          docker run --pull=never --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+            --env DEBUG=1 --entrypoint python "$image" \
+            /app/manage.py privacy_adapter --synthetic-check
+
       - name: Candidate database ownership and migration preflight (before rolling switch)
         env:
           PREFLIGHT_SSH_KEY: ${{ secrets.RELAY_PREFLIGHT_SSH_KEY }}
@@ -238,6 +270,9 @@ jobs:
           COOLIFY_SERVICE_UUID: ${{ secrets.COOLIFY_RELAY_DEV_SERVICE_UUID }}
           IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+          IMAGE_DIGEST: ${{ needs.build-and-push.outputs.image_digest }}
+          SOURCE_SHA: ${{ github.sha }}
+          PUBLIC_READY_URL: https://dev.relay.datatalks.club/health/ready
         run: |
           set -euo pipefail
           bash scripts/run_runtime_verify.sh snapshot
@@ -328,14 +363,38 @@ jobs:
           added = sorted(set(wanted_services) - set(live_services))
           print(f"compose guard OK; services to add on Coolify: {added or ['(none)']}")
 
-          call(
-              "PATCH",
-              f"/api/v1/services/{uuid}",
-              {"docker_compose_raw": base64.b64encode(rendered.encode()).decode()},
-          )
-          _st, out = call("POST", f"/api/v1/deploy?uuid={uuid}&force=true")
-          print(json.dumps(out))
-          print(f"Applied template with {prefix}{image_tag} on all {len(wanted_services)} services and triggered deploy for {uuid}")
+          from pathlib import Path
+          from scripts.coolify_verify import EPOCH_BASELINE, fetch_public_ready, retry_already_converged
+
+          baseline_path = Path(".tmp/relay-container-baseline.json")
+          baseline = json.loads(baseline_path.read_text())
+          attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+          if int(attempt or "1") > 1 and retry_already_converged(
+              attempt,
+              live,
+              wanted,
+              svc,
+              fetch_public_ready(os.environ["PUBLIC_READY_URL"]),
+              baseline,
+              f"{prefix}{image_tag}",
+              image_tag,
+              os.environ["SOURCE_SHA"],
+              expected_digest=os.environ["IMAGE_DIGEST"],
+          ):
+              baseline_path.write_text(json.dumps(EPOCH_BASELINE))
+              print(
+                  f"Attempt {attempt}: {prefix}{image_tag} ({os.environ['IMAGE_DIGEST']}) is already "
+                  f"live and healthy across all {len(wanted_services)} services; skipping redundant force-recreate"
+              )
+          else:
+              call(
+                  "PATCH",
+                  f"/api/v1/services/{uuid}",
+                  {"docker_compose_raw": base64.b64encode(rendered.encode()).decode()},
+              )
+              _st, out = call("POST", f"/api/v1/deploy?uuid={uuid}&force=true")
+              print(json.dumps(out))
+              print(f"Applied template with {prefix}{image_tag} on all {len(wanted_services)} services and triggered deploy for {uuid}")
           PY
 
       - name: Verify Coolify status and DEV web health
@@ -352,22 +411,6 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
           PUBLIC_READY_URL: https://dev.relay.datatalks.club/health/ready
         run: bash scripts/run_runtime_verify.sh
-
-      - name: Log in to read the deployed image
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify the privacy adapter from the deployed image
-        env:
-          IMAGE_DIGEST: ${{ needs.build-and-push.outputs.image_digest }}
-        run: |
-          set -euo pipefail
-          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
-            --env DEBUG=1 --entrypoint python "${REGISTRY}/${IMAGE_NAME}@${IMAGE_DIGEST}" \
-            /app/manage.py privacy_adapter --synthetic-check
 
       - name: Record the release proven in dev
         # deploy-prod.yml promotes exactly one of these records: the image tag

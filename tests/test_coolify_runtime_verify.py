@@ -340,3 +340,77 @@ def test_mid_rollout_snapshot_replays_prod_run_49267627701_without_failing_fast(
     ]}
     ready, _, fatal = verify.service_ready(service, IMAGE, {**PAYLOAD, "image_tag": "old"}, TAG, SHA)
     assert not ready and not fatal
+
+
+def test_dev_privacy_adapter_check_runs_before_coolify_deploy_with_pull_retry():
+    """Replays dev run 50698925872: runner pull/check errors must fail before Coolify mutates."""
+    root = Path(__file__).resolve().parents[1]
+    workflow = yaml.safe_load((root / ".github/workflows/deploy-dev.yml").read_text())
+    steps = workflow["jobs"]["deploy"]["steps"]
+    names = [step.get("name", "") for step in steps]
+    privacy_idx = names.index("Verify the privacy adapter from the candidate image")
+    preflight_idx = names.index("Candidate database ownership and migration preflight (before rolling switch)")
+    apply_idx = names.index("Apply Coolify DEV compose template and deploy")
+    assert privacy_idx < preflight_idx < apply_idx
+    script = steps[privacy_idx]["run"]
+    assert 'docker pull "$image"' in script
+    assert "docker run --pull=never --rm --network none" in script
+
+
+def test_retry_already_converged_skips_force_recreate_only_on_converged_retry(monkeypatch, poll_environment):
+    """Replays dev run 50698925872 attempt 2: skip same-image force-recreate when already live."""
+    compose = {"services": {"web": {"image": IMAGE}, "worker": {"image": IMAGE}}}
+    assert verify.retry_already_converged(
+        "2", compose, compose, SERVICE, PAYLOAD, RUNTIME, IMAGE, TAG, SHA, expected_digest="sha256:abc",
+    ) is True
+    # Writing EPOCH_BASELINE lets the subsequent verify step re-check live state without replacement.
+    Path(".tmp/relay-container-baseline.json").write_text(json.dumps(verify.EPOCH_BASELINE))
+    mock_responses(monkeypatch, lambda: PAYLOAD)
+    assert verify.verify(timeout=5) == 0
+
+    # Fresh run (attempt 1) must always deploy and replace containers.
+    for attempt in (None, "", "1", 1, "bad"):
+        assert verify.retry_already_converged(
+            attempt, compose, compose, SERVICE, PAYLOAD, RUNTIME, IMAGE, TAG, SHA, expected_digest="sha256:abc",
+        ) is False
+
+    # Any drift in compose, public health, digest, or container health must trigger a real deploy.
+    old_compose = {"services": {"web": {"image": "ghcr.io/datatalksclub/relay:old"}, "worker": {"image": IMAGE}}}
+    assert verify.retry_already_converged(
+        2, old_compose, compose, SERVICE, PAYLOAD, RUNTIME, IMAGE, TAG, SHA, expected_digest="sha256:abc",
+    ) is False
+    assert verify.retry_already_converged(
+        2, compose, compose, SERVICE, None, RUNTIME, IMAGE, TAG, SHA, expected_digest="sha256:abc",
+    ) is False
+    assert verify.retry_already_converged(
+        2, compose, compose, SERVICE, {**PAYLOAD, "source_sha": "wrong"}, RUNTIME, IMAGE, TAG, SHA,
+        expected_digest="sha256:abc",
+    ) is False
+    assert verify.retry_already_converged(
+        2, compose, compose, SERVICE, PAYLOAD, RUNTIME, IMAGE, TAG, SHA, expected_digest="sha256:different",
+    ) is False
+    unhealthy = deepcopy(RUNTIME)
+    unhealthy["observed_at"] = "2026-10-26T08:01:00+00:00"
+    unhealthy["containers"][0]["health"] = "unhealthy"
+    assert verify.retry_already_converged(
+        2, compose, compose, SERVICE, PAYLOAD, unhealthy, IMAGE, TAG, SHA, expected_digest="sha256:abc",
+    ) is False
+
+
+def test_fetch_public_ready_bypasses_cache_and_handles_transient_error(monkeypatch):
+    seen = []
+
+    def urlopen(request, **kwargs):
+        seen.append(request)
+        return io.BytesIO(json.dumps(PAYLOAD).encode())
+
+    monkeypatch.setattr(verify.urllib.request, "urlopen", urlopen)
+    assert verify.fetch_public_ready("https://dev.relay.test/health/ready") == PAYLOAD
+    assert "relay_verify=" in seen[0].full_url
+    assert seen[0].headers["Cache-control"] == "no-cache, no-store"
+
+    def fail(request, **kwargs):
+        raise OSError("transient")
+
+    monkeypatch.setattr(verify.urllib.request, "urlopen", fail)
+    assert verify.fetch_public_ready("https://dev.relay.test/health/ready") is None
