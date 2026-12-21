@@ -36,6 +36,13 @@ EVENT_BEFORE_CLAIM_SLACK = timedelta(seconds=120)
 EVENT_AFTER_CLAIM_SLACK = timedelta(minutes=5)
 MATCHABLE_EVENT_TYPES = ("send", "delivery", "delivery_delay", "bounce", "complaint", "open", "click")
 UNKNOWN_LIST_LIMIT = 500
+# email_events has no index on metadata->mail_destination_hash, so the periodic
+# UNKNOWN match is a time-range scan. Weekly #308 (2026-12-21): 48 UNKNOWN rows
+# from 2026-12-01 widened the lookback to 20 days (~4M rows); the scheduler ran
+# that seq scan every 15s, saturated Postgres IO/WAL, starved gunicorn threads
+# and took relay.datatalks.club/health/ down. SES delivers events within
+# minutes, so older UNKNOWN rows are left for the operator resend flow.
+UNKNOWN_RECONCILE_MAX_LOOKBACK = timedelta(days=3)
 
 # Independent early-SES sweep: bounded passes outside sender transactions.
 # The scheduler runs this every pass regardless of UNKNOWN rows (normal sends
@@ -165,7 +172,10 @@ def reconcile_unknown_recipients(*, limit=200):
     from mailing.services.ses_webhooks import reconcile_uncorrelated_ses_events  # noqa: PLC0415 - import cycle
 
     unknown = list(
-        CampaignRecipient.objects.filter(status=CampaignRecipientStatus.UNKNOWN)
+        CampaignRecipient.objects.filter(
+            status=CampaignRecipientStatus.UNKNOWN,
+            claimed_at__gte=timezone.now() - UNKNOWN_RECONCILE_MAX_LOOKBACK,
+        )
         .order_by("claimed_at").values_list("email", "claimed_at")[:UNKNOWN_LIST_LIMIT]
     )
     if not unknown:

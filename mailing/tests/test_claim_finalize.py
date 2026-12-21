@@ -290,3 +290,15 @@ def test_unknown_recipients_listing_shape():
     assert listing["count"] == 2 and {row["email"] for row in listing["recipients"]} == {
         "p0-l@example.com", "p1-l@example.com",
     }
+
+
+def test_reconcile_ignores_unknown_rows_older_than_lookback_cap(django_assert_num_queries):
+    """A stale UNKNOWN row must not widen the unindexed email_events scan (Weekly #308 outage)."""
+    campaign, recipients, _ = make_campaign(1)
+    CampaignRecipient.objects.filter(campaign=campaign).update(
+        status=UNKNOWN, claimed_at=timezone.now() - timedelta(days=20)
+    )
+    _stored_event("ses-old", recipients[0].email)
+    with django_assert_num_queries(1):  # only the bounded UNKNOWN list; no email_events scan
+        assert reconcile_unknown_recipients() == 0
+    assert CampaignRecipient.objects.get(pk=recipients[0].pk).status == UNKNOWN
