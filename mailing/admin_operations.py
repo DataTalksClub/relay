@@ -167,6 +167,16 @@ def read_resource(request, resource, record_id=None):
             except ValueError:
                 raise ApiError("invalid_filter") from None
             queryset = queryset.filter(**{field: value})
+    if resource == "campaigns":
+        if request.GET.get("status"):
+            if request.GET["status"] not in models.CampaignStatus.values:
+                raise ApiError("invalid_filter")
+            queryset = queryset.filter(status=request.GET["status"])
+        search = (request.GET.get("query") or request.GET.get("q") or "").strip()
+        if search:
+            queryset = queryset.filter(
+                Q(external_key__icontains=search) | Q(subject__icontains=search)
+            )
     if resource == "contacts":
         client_id = get_record(models.Client, pk=request.GET["client_id"]).pk if request.GET.get("client_id") else None
         audience_id = (

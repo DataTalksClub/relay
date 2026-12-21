@@ -1502,8 +1502,14 @@ otherwise. Every attempt is logged and kept in the issue's test history.
 
 ## Campaign API
 
-Client campaign definitions use `GET, PUT /api/campaigns/<external_key>` and
-`POST /api/campaigns/<external_key>/queue`. A campaign can use static
+Client campaign definitions use `GET /api/campaigns`,
+`GET, PUT /api/campaigns/<external_key>`, and
+`POST /api/campaigns/<external_key>/queue`. `GET /api/campaigns` lists
+campaigns scoped to the authenticated client newest first (without HTML or
+plain-text bodies) with optional `audience`, `client`, `status`, `query`,
+`limit` (`1..200`, default `50`), and `offset` filters, plus aggregate
+delivery, open, click, unsubscribe, bounce, and complaint counts. A campaign
+can use static
 `html_body`/`text_body`, or a published transactional template by setting
 `template_key`, `template_version`, `context`, and `sender_id`. Template
 campaigns use Relay's normal campaign worker, including its open pixel,

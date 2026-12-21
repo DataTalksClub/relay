@@ -84,9 +84,13 @@ not_found`) stay in the error count — each one is a client email that did not
 deliver — so a sustained missing-template flood pages as `api_errors`. They are
 also counted separately and raise a dedicated `missing_template` alert on any
 occurrence in the trailing 15 minutes (paced by the usual one-hour per-kind
-cooldown), so even a single lost email stays visible. Other 404s, validation
-failures, authentication failures and all 5xx count as before. The HTTP
-response contract is unchanged. Missing templates must still be provisioned by
+cooldown), so even a single lost email stays visible. Read-only
+`GET /api/campaigns/<external_key>` `404` (`external_key: not_found`) responses
+are pre-upsert existence checks for client-chosen campaign keys rather than
+failed email sends, so they increment `total` without incrementing `errors`.
+Other 404s, validation failures, authentication failures and all 5xx count as
+before. The HTTP response contract is unchanged. Missing templates must still be
+provisioned by
 the integration owner; no counting exemption makes a failed reminder deliver.
 A template with no published versions falls
 back to its draft unless the caller explicitly requests a version.

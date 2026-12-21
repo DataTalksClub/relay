@@ -191,18 +191,15 @@ def get_client_sender_policy_for_client(authenticated_client):
     return sender_policy_payload(authenticated_client)
 
 
-def campaign_payload(campaign):
+def campaign_summary_payload(campaign):
     return {
         "external_key": campaign.external_key,
         "audience": campaign.audience.slug,
         "client": campaign.client.slug,
         "subject": campaign.subject,
         "preview_text": campaign.preview_text,
-        "html_body": campaign.html_body,
-        "text_body": campaign.text_body,
         "template_key": campaign.template_key,
         "template_version": campaign.template_version,
-        "context": campaign.context,
         "sender_id": campaign.sender_id,
         "unsubscribe_url_template": campaign.unsubscribe_url_template,
         "allow_unverified": campaign.allow_unverified,
@@ -217,7 +214,6 @@ def campaign_payload(campaign):
         "include_tags": campaign.include_tags,
         "exclude_tags": campaign.exclude_tags,
         "metadata": campaign.metadata,
-        "dispatch_alerts": campaign_dispatch_alerts(campaign) if campaign.pk else [],
         "recipient_count": campaign.recipient_count,
         "sent_count": campaign.sent_count,
         "skipped_count": campaign.skipped_count,
@@ -235,6 +231,16 @@ def campaign_payload(campaign):
         "complaint_count": campaign.complaint_count,
         "created_at": isoformat(campaign.created_at),
         "updated_at": isoformat(campaign.updated_at),
+    }
+
+
+def campaign_payload(campaign):
+    return {
+        **campaign_summary_payload(campaign),
+        "html_body": campaign.html_body,
+        "text_body": campaign.text_body,
+        "context": campaign.context,
+        "dispatch_alerts": campaign_dispatch_alerts(campaign) if campaign.pk else [],
     }
 
 
@@ -454,6 +460,81 @@ def validate_campaign_payload(data, authenticated_client):
         "include_tags": include_tags,
         "exclude_tags": exclude_tags,
         "metadata": metadata,
+    }
+
+
+def list_campaigns_for_client(data, authenticated_client):
+    errors = {}
+
+    client_slug = data.get("client")
+    if isinstance(client_slug, str) and client_slug.strip() and client_slug.strip() != authenticated_client.slug:
+        errors["client"] = "forbidden"
+
+    audience = None
+    audience_slug = data.get("audience")
+    if isinstance(audience_slug, str) and audience_slug.strip():
+        audience = Audience.objects.filter(
+            organization=authenticated_client.organization,
+            slug=audience_slug.strip(),
+        ).first()
+        if audience is None:
+            errors["audience"] = "not_found"
+
+    status = data.get("status")
+    normalized_status = status.strip() if isinstance(status, str) else ""
+    if normalized_status and normalized_status not in CampaignStatus.values:
+        errors["status"] = "invalid"
+
+    raw_limit = data.get("limit")
+    limit = 50
+    if raw_limit not in (None, ""):
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            errors["limit"] = "invalid"
+        else:
+            if not 1 <= limit <= 200:
+                errors["limit"] = "invalid"
+
+    raw_offset = data.get("offset")
+    offset = 0
+    if raw_offset not in (None, ""):
+        try:
+            offset = int(raw_offset)
+        except (TypeError, ValueError):
+            errors["offset"] = "invalid"
+        else:
+            if offset < 0:
+                errors["offset"] = "invalid"
+
+    if errors:
+        status_code = 403 if "forbidden" in errors.values() else 400
+        raise ApiValidationError(errors, status_code=status_code)
+
+    queryset = (
+        Campaign.objects.select_related("audience", "client")
+        .defer("html_body", "text_body", "context")
+        .filter(client=authenticated_client)
+    )
+    if audience is not None:
+        queryset = queryset.filter(audience=audience)
+    if normalized_status:
+        queryset = queryset.filter(status=normalized_status)
+
+    raw_query = data.get("query") or data.get("q")
+    search_term = raw_query.strip() if isinstance(raw_query, str) else ""
+    if search_term:
+        queryset = queryset.filter(
+            Q(external_key__icontains=search_term) | Q(subject__icontains=search_term)
+        )
+
+    total = queryset.count()
+    items = list(queryset.order_by("-id")[offset : offset + limit])
+    return {
+        "campaigns": [campaign_summary_payload(campaign) for campaign in items],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
     }
 
 

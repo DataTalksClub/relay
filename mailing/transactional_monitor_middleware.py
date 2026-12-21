@@ -33,9 +33,13 @@ class TransactionalMonitorMiddleware:
                     response.status_code == 404
                     and getattr(response, "_transactional_monitor_expected_template_missing", False)
                 )
+                expected_lookup_miss = (
+                    response.status_code == 404
+                    and getattr(response, "_transactional_monitor_expected_lookup_miss", False)
+                )
                 TransactionalRequestMinute.objects.filter(pk=row.pk).update(
                     total=F("total") + 1,
-                    errors=F("errors") + int(response.status_code >= 400),
+                    errors=F("errors") + int(response.status_code >= 400 and not expected_lookup_miss),
                     server_errors=F("server_errors") + int(response.status_code >= 500),
                     missing_template=F("missing_template") + int(expected_missing))
         except Exception as exc:

@@ -10,6 +10,19 @@ def test_campaign_list_uses_admin_api():
     request.assert_called_once_with("GET", "/api/admin/campaigns", payload=None, query=None)
 
 
+def test_campaign_list_passes_filters_and_pagination_when_specified():
+    with patch("datamailer_cli.api.DatamailerClient.request", return_value=(200, {"items": []})) as request:
+        assert cli.main([
+            "operator", "campaigns", "list", "--client-id", "8", "--status", "sent",
+            "--query", "307", "--offset", "100", "--limit", "50",
+            "--url", "https://relay.test", "--api-key", "relay_admin_test",
+        ]) == 0
+    request.assert_called_once_with(
+        "GET", "/api/admin/campaigns", payload=None,
+        query={"client_id": 8, "status": "sent", "query": "307", "offset": 100, "limit": 50},
+    )
+
+
 def test_campaign_queue_requires_explicit_confirmation(capsys):
     result = cli.main(["operator", "campaigns", "queue", "--id", "7", "--url", "https://relay.test", "--api-key", "relay_admin_test"])
     assert result == 1

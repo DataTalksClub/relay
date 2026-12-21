@@ -91,6 +91,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_campaigns = sub.add_parser("campaigns", help="Inspect client-scoped campaign data.")
     campaigns_sub = p_campaigns.add_subparsers(dest="campaigns_command", required=True)
+    p_campaign_list = campaigns_sub.add_parser("list", help="List campaigns owned by the authenticated client.")
+    _add_connection_args(p_campaign_list)
+    p_campaign_list.add_argument("--audience", help="Filter by audience slug.")
+    p_campaign_list.add_argument("--status", help="Filter by campaign status (e.g. draft, scheduled, sent, cancelled).")
+    p_campaign_list.add_argument("--query", help="Filter by external key or subject substring.")
+    p_campaign_list.add_argument("--limit", type=int, default=50, help="Page size (1..200, default: 50).")
+    p_campaign_list.add_argument("--offset", type=int, default=0, help="Page offset (default: 0).")
+    p_campaign_list.add_argument("--json", action="store_true", help="Print the raw JSON response.")
+    p_campaign_list.set_defaults(handler=cmd_campaign_list)
     p_campaign_links = campaigns_sub.add_parser("links", help="Show tracked clicks grouped by destination URL.")
     _add_connection_args(p_campaign_links)
     p_campaign_links.add_argument("external_key", help="Campaign external key.")
@@ -275,6 +284,40 @@ def cmd_api(args) -> int:
     return 0
 
 
+def cmd_campaign_list(args) -> int:
+    query: dict[str, object] = {}
+    if args.audience:
+        query["audience"] = args.audience
+    if args.status:
+        query["status"] = args.status
+    if args.query:
+        query["query"] = args.query
+    if args.limit != 50:
+        query["limit"] = args.limit
+    if args.offset != 0:
+        query["offset"] = args.offset
+
+    _, result = _client(args).request("GET", "/api/campaigns", query=query or None)
+    if args.json:
+        print(json.dumps(result, indent=2, default=str))
+        return 0
+
+    campaigns = result.get("campaigns", []) if isinstance(result, dict) else []
+    if not campaigns:
+        print("No campaigns found.")
+        return 0
+
+    print("External key\tStatus\tAudience\tSent\tDelivered\tUnique opens\tUnique clicks\tSent at\tSubject")
+    for item in campaigns:
+        print(
+            f"{item.get('external_key', '')}\t{item.get('status', '')}\t{item.get('audience', '')}\t"
+            f"{item.get('sent_count', 0)}\t{item.get('delivered_count', 0)}\t"
+            f"{item.get('unique_open_count', 0)}\t{item.get('unique_click_count', 0)}\t"
+            f"{item.get('sent_at') or ''}\t{item.get('subject', '')}"
+        )
+    return 0
+
+
 def cmd_campaign_links(args) -> int:
     external_key = urllib.parse.quote(args.external_key, safe="")
     _, result = _client(args).request("GET", f"/api/campaigns/{external_key}/links")
@@ -317,6 +360,20 @@ def cmd_operator(args) -> int:
     if resource == "campaigns":
         if action == "list":
             path = "/api/admin/campaigns"
+            list_query: dict[str, object] = {}
+            if args.client_id:
+                list_query["client_id"] = args.client_id
+            if args.audience_id:
+                list_query["audience_id"] = args.audience_id
+            if args.status:
+                list_query["status"] = args.status
+            if args.query:
+                list_query["query"] = args.query
+            if args.offset:
+                list_query["offset"] = args.offset
+            if args.limit != 200:
+                list_query["limit"] = args.limit
+            query = list_query or None
         elif action == "show" and args.id:
             path = f"/api/admin/campaigns/{args.id}"
         elif action == "stats" and args.id:

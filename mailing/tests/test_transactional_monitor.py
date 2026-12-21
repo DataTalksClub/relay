@@ -12,6 +12,7 @@ from django.test import RequestFactory
 
 from mailing.dry_run import DryRunSuppressed
 from mailing.models import (
+    Audience,
     Client,
     Contact,
     EmailTemplate,
@@ -300,6 +301,45 @@ def test_missing_template_flood_still_raises_client_alerts(client, client_record
     assert (alert["requests"], alert["errors"], alert["server_errors"]) == (25, 25, 0)
     assert alert["error_percent"] == 100.0
     assert missing["missing_template"] == 20
+
+
+def test_campaign_get_404_existence_checks_do_not_page_api_errors(client, client_record):
+    # Replay of 2026-12-21T08:18Z-08:32Z on client 8 (dtc-newsletter):
+    # 5 GET /api/campaigns/<external_key> 404 probes plus GET /api/campaigns
+    # alongside 16 valid client requests must not page transactional api_errors,
+    # while real campaign action/link 404s and scope validation 400/403s still count.
+    audience = Audience.objects.create(organization=client_record.organization, name="DTC", slug="dtc")
+    _, raw = create_client_api_key(client=client_record, name="dtc-newsletter")
+    headers = {"HTTP_AUTHORIZATION": f"Bearer {raw}"}
+    scope = {"client": client_record.slug, "audience": audience.slug}
+
+    for index in range(5):
+        probe = client.get(f"/api/campaigns/weekly-307-probe-{index}", scope, **headers)
+        assert probe.status_code == 404
+        assert probe.json() == {"error": {"code": "validation_error", "fields": {"external_key": "not_found"}}}
+
+    listing = client.get("/api/campaigns", scope, **headers)
+    assert listing.status_code == 200
+    assert listing.json()["campaigns"] == []
+
+    for _ in range(16):
+        ok = client.get("/api/campaigns", **headers)
+        assert ok.status_code == 200
+
+    metric = TransactionalRequestMinute.objects.get(client=client_record)
+    assert (metric.total, metric.errors, metric.server_errors, metric.missing_template) == (22, 0, 0, 0)
+    assert monitor.client_alerts(client_record, datetime.now(UTC)) == []
+
+    # Action/link 404s and bad scope requests on /api/campaigns/<key> still count as errors.
+    bad_scope = client.get("/api/campaigns/weekly-307", {"client": client_record.slug, "audience": "missing"}, **headers)
+    assert bad_scope.status_code == 400
+    missing_links = client.get("/api/campaigns/weekly-307/links", **headers)
+    assert missing_links.status_code == 404
+    missing_queue = client.post("/api/campaigns/weekly-307/queue", scope, content_type="application/json", **headers)
+    assert missing_queue.status_code == 404
+
+    metric.refresh_from_db()
+    assert (metric.total, metric.errors, metric.server_errors) == (25, 3, 0)
 
 
 def test_test_command_has_fixed_recipient(monkeypatch, settings):

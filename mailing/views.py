@@ -70,6 +70,7 @@ from mailing.services.api import (
     get_transactional_message_status_for_client,
     get_transactional_messages_since_for_client,
     get_transactional_template_for_client,
+    list_campaigns_for_client,
     list_transactional_templates_for_client,
     pause_campaign_for_client,
     preview_campaign_for_client,
@@ -2609,6 +2610,23 @@ def api_email_layout_detail(request):
 
 
 @csrf_exempt
+def api_campaigns(request):
+    if request.method != "GET":
+        return method_not_allowed_response(["GET"])
+
+    client, error_response = authenticate_api_request(request)
+    if error_response:
+        return error_response
+
+    try:
+        payload = list_campaigns_for_client(request.GET, client)
+    except ApiValidationError as exc:
+        return validation_error_response(exc)
+
+    return JsonResponse(payload, status=200)
+
+
+@csrf_exempt
 def api_campaign(request, external_key):
     if request.method not in {"GET", "PUT"}:
         return method_not_allowed_response(["GET", "PUT"])
@@ -2633,7 +2651,16 @@ def api_campaign(request, external_key):
             )
             status = 201 if payload.get("created") else 200
     except ApiValidationError as exc:
-        return validation_error_response(exc)
+        response = validation_error_response(exc)
+        # Clients check GET /api/campaigns/<external_key> before PUT to detect
+        # existing drafts/schedules; a missing key on read is not a failed send.
+        if (
+            request.method == "GET"
+            and exc.status_code == 404
+            and exc.errors == {"external_key": "not_found"}
+        ):
+            response._transactional_monitor_expected_lookup_miss = True
+        return response
 
     return JsonResponse(payload, status=status)
 

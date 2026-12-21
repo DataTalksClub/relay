@@ -214,6 +214,7 @@ urlpatterns = [
         views.api_client_mailchimp_tag_mappings,
         name="api_client_mailchimp_tag_mappings",
     ),
+    path("api/campaigns", views.api_campaigns, name="api_campaigns"),
     path("api/campaigns/<str:external_key>", views.api_campaign, name="api_campaign"),
     path("api/campaigns/<str:external_key>/links", views.api_campaign_links, name="api_campaign_links"),
     path("api/campaigns/<str:external_key>/queue", views.api_campaign_queue, name="api_campaign_queue"),

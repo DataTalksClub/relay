@@ -58,6 +58,7 @@ API_DOC_PATHS = {
     "mailing:api_contact_suppression": "/api/contacts/{contact_id}/suppression",
     "mailing:api_contact_history": "/api/contacts/{contact_id}/history",
     "mailing:api_client_senders": "/api/client/senders",
+    "mailing:api_campaigns": "/api/campaigns",
     "mailing:api_campaign": "/api/campaigns/{external_key}",
     "mailing:api_campaign_links": "/api/campaigns/{external_key}/links",
     "mailing:api_campaign_queue": "/api/campaigns/{external_key}/queue",
@@ -801,6 +802,7 @@ def endpoint_groups():
         {
             "name": "Campaigns",
             "endpoints": [
+                ("GET", "/api/campaigns", "List campaigns for the authenticated client, newest first."),
                 ("PUT", "/api/campaigns/{external_key}", "Create or update one draft campaign."),
                 ("GET", "/api/campaigns/{external_key}", "Get one campaign by external key."),
                 ("GET", "/api/campaigns/{external_key}/links", "Get per-link total clicks and unique clickers."),
@@ -929,6 +931,7 @@ def route_path_map():
         API_DOC_PATHS["mailing:api_contact_history"]: reverse("mailing:api_contact_history", args=[123]),
         API_DOC_PATHS["mailing:api_tag_welcome_send"]: reverse("mailing:api_tag_welcome_send"),
         API_DOC_PATHS["mailing:api_client_senders"]: reverse("mailing:api_client_senders"),
+        API_DOC_PATHS["mailing:api_campaigns"]: reverse("mailing:api_campaigns"),
         API_DOC_PATHS["mailing:api_campaign"]: reverse(
             "mailing:api_campaign",
             args=["cmp-course-start-2026"],
@@ -1451,6 +1454,26 @@ OPENAPI_SPEC = {
                 "responses": bearer_responses(
                     json_response("Resulting preference state", "#/components/schemas/CategoryConfirmResponse")
                 ),
+            }
+        },
+        "/api/campaigns": {
+            "get": {
+                "tags": ["Campaigns"],
+                "summary": "List campaigns",
+                "description": (
+                    "Lists campaigns scoped to the authenticated client, ordered newest first, "
+                    "with aggregate delivery and engagement counts and without HTML or plain-text bodies."
+                ),
+                "security": [{"BearerAuth": []}],
+                "parameters": [
+                    {"name": "audience", "in": "query", "schema": {"type": "string"}},
+                    {"name": "client", "in": "query", "schema": {"type": "string"}},
+                    {"name": "status", "in": "query", "schema": {"$ref": "#/components/schemas/CampaignStatus"}},
+                    {"name": "query", "in": "query", "schema": {"type": "string"}},
+                    {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 200}},
+                    {"name": "offset", "in": "query", "schema": {"type": "integer", "minimum": 0}},
+                ],
+                "responses": bearer_responses(json_response("Campaign list", "#/components/schemas/CampaignListResponse")),
             }
         },
         "/api/campaigns/{external_key}": {
@@ -2217,6 +2240,54 @@ OPENAPI_SPEC = {
                     "complaint_count": {"type": "integer"},
                     "created_at": {"type": "string", "format": "date-time"},
                     "updated_at": {"type": "string", "format": "date-time"},
+                },
+            },
+            "CampaignSummary": {
+                "type": "object",
+                "properties": {
+                    "external_key": {"type": "string"},
+                    "audience": {"type": "string"},
+                    "client": {"type": "string"},
+                    "subject": {"type": "string"},
+                    "preview_text": {"type": "string"},
+                    "status": {"$ref": "#/components/schemas/CampaignStatus"},
+                    "scheduled_at": {"type": ["string", "null"], "format": "date-time"},
+                    "sent_at": {"type": ["string", "null"], "format": "date-time"},
+                    "send_halted_at": {"type": ["string", "null"], "format": "date-time"},
+                    "send_halt_reason": {"type": "string"},
+                    "send_halted": {"type": "boolean"},
+                    "category_tag": {"type": "string"},
+                    "recipient_list_key": {"type": "string"},
+                    "include_tags": {"type": "array", "items": {"type": "string"}},
+                    "exclude_tags": {"type": "array", "items": {"type": "string"}},
+                    "metadata": {"type": "object"},
+                    "recipient_count": {"type": "integer"},
+                    "sent_count": {"type": "integer"},
+                    "skipped_count": {"type": "integer"},
+                    "pending_count": {"type": "integer"},
+                    "delivered_count": {"type": "integer"},
+                    "unique_open_count": {"type": "integer"},
+                    "open_count": {"type": "integer"},
+                    "unique_click_count": {"type": "integer"},
+                    "click_count": {"type": "integer"},
+                    "unsubscribe_count": {"type": "integer"},
+                    "bounce_count": {"type": "integer"},
+                    "complaint_count": {"type": "integer"},
+                    "created_at": {"type": "string", "format": "date-time"},
+                    "updated_at": {"type": "string", "format": "date-time"},
+                },
+            },
+            "CampaignListResponse": {
+                "type": "object",
+                "required": ["campaigns", "total", "limit", "offset"],
+                "properties": {
+                    "campaigns": {
+                        "type": "array",
+                        "items": {"$ref": "#/components/schemas/CampaignSummary"},
+                    },
+                    "total": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                    "offset": {"type": "integer", "minimum": 0},
                 },
             },
             "CampaignResponse": {

@@ -1025,3 +1025,113 @@ def test_campaign_submit_creates_reconciles_and_queues_in_one_request(
     assert replay.status_code == 200
     assert replay.json()["already_queued"] is True
     assert len(enqueued) == 1
+
+
+def test_list_campaigns_for_client_filters_paginates_and_omits_bodies(
+    client, organization, audience, api_client_record
+):
+    other_audience = Audience.objects.create(organization=organization, name="Courses", slug="courses")
+    other_client = Client.objects.create(organization=organization, name="Other", slug="other-client")
+    Campaign.objects.create(
+        client=other_client,
+        audience=audience,
+        external_key="other-client-campaign",
+        subject="Other client subject",
+        html_body="<p>Secret</p>",
+    )
+
+    first = Campaign.objects.create(
+        client=api_client_record,
+        audience=audience,
+        external_key="dataops-newsletter-307-3ee569748631-r5",
+        subject="Weekly #307 draft",
+        html_body="<p>Cancelled draft</p>",
+        text_body="Cancelled draft",
+        status=CampaignStatus.CANCELLED,
+    )
+    second = Campaign.objects.create(
+        client=api_client_record,
+        audience=audience,
+        external_key="dataops-newsletter-307-3ee569748631-r6",
+        subject="DataTalks.Club Weekly #307",
+        html_body="<p>Large body</p>",
+        text_body="Large body",
+        status=CampaignStatus.SENT,
+        sent_count=99714,
+        delivered_count=99500,
+        unique_open_count=34886,
+        unique_click_count=651,
+    )
+    third = Campaign.objects.create(
+        client=api_client_record,
+        audience=other_audience,
+        external_key="courses-update-1",
+        subject="Course launch",
+        html_body="<p>Course</p>",
+        status=CampaignStatus.DRAFT,
+    )
+
+    response = client.get(reverse("mailing:api_campaigns"), **auth_headers())
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 3
+    assert body["limit"] == 50
+    assert body["offset"] == 0
+    assert [item["external_key"] for item in body["campaigns"]] == [
+        third.external_key,
+        second.external_key,
+        first.external_key,
+    ]
+    for item in body["campaigns"]:
+        assert "html_body" not in item
+        assert "text_body" not in item
+        assert "context" not in item
+
+    filtered = client.get(
+        reverse("mailing:api_campaigns"),
+        {
+            "client": api_client_record.slug,
+            "audience": audience.slug,
+            "status": CampaignStatus.SENT,
+            "query": "307",
+        },
+        **auth_headers(),
+    )
+    assert filtered.status_code == 200
+    filtered_body = filtered.json()
+    assert filtered_body["total"] == 1
+    assert filtered_body["campaigns"][0]["external_key"] == second.external_key
+    assert filtered_body["campaigns"][0]["sent_count"] == 99714
+    assert filtered_body["campaigns"][0]["delivered_count"] == 99500
+    assert filtered_body["campaigns"][0]["unique_open_count"] == 34886
+    assert filtered_body["campaigns"][0]["unique_click_count"] == 651
+
+    paged = client.get(
+        reverse("mailing:api_campaigns"),
+        {"limit": 1, "offset": 1},
+        **auth_headers(),
+    )
+    assert paged.status_code == 200
+    assert paged.json()["total"] == 3
+    assert [item["external_key"] for item in paged.json()["campaigns"]] == [second.external_key]
+
+    forbidden = client.get(
+        reverse("mailing:api_campaigns"),
+        {"client": other_client.slug},
+        **auth_headers(),
+    )
+    assert forbidden.status_code == 403
+    assert forbidden.json()["error"]["fields"] == {"client": "forbidden"}
+
+    bad_params = client.get(
+        reverse("mailing:api_campaigns"),
+        {"audience": "missing", "status": "bogus", "limit": 0, "offset": -1},
+        **auth_headers(),
+    )
+    assert bad_params.status_code == 400
+    assert bad_params.json()["error"]["fields"] == {
+        "audience": "not_found",
+        "status": "invalid",
+        "limit": "invalid",
+        "offset": "invalid",
+    }
