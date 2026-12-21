@@ -459,6 +459,18 @@ def test_emergency_stop_command_halts_running_campaign_mid_batch(campaign_setup)
 @override_settings(DEFAULT_FROM_EMAIL="newsletter@example.com", PUBLIC_BASE_URL="https://mail.example.com")
 def test_emergency_stop_command_by_key_and_pause(campaign_setup):
     campaign, recipients = campaign_setup
+    unrelated = Campaign.objects.create(
+        audience=campaign.audience,
+        client=campaign.client,
+        external_key="unrelated-campaign",
+        subject="Keep sending",
+        status=CampaignStatus.SENDING,
+        html_body="<p>Keep sending</p>",
+        text_body="Keep sending",
+    )
+    recipient = CampaignRecipient.objects.create(
+        campaign=unrelated, contact=recipients[0].contact, email=recipients[0].email
+    )
     out = StringIO()
     call_command("emergency_stop", campaign.external_key, "--pause", stdout=out)
     assert "paused" in out.getvalue()
@@ -474,3 +486,10 @@ def test_emergency_stop_command_by_key_and_pause(campaign_setup):
     campaign.refresh_from_db()
     assert campaign.status == CampaignStatus.CANCELLED
     assert campaign.send_halt_reason == "stopped"
+
+    unrelated.refresh_from_db()
+    assert unrelated.send_halted_at is None
+    ses = _CountingSes(unrelated, halt_after=0)
+    result = sender.send_campaign_batch(_payload(unrelated, [recipient]), ses_client=ses)
+    assert result.sent_count == 1
+    assert ses.calls == [recipient.email]

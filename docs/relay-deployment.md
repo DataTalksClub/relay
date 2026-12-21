@@ -569,23 +569,31 @@ suppresses the contact. See [SES notification semantics](https://docs.aws.amazon
 
 ## Emergency stop for a running campaign
 
-To halt a running or queued campaign immediately (all `campaign-worker` processes
-stop before their next SES call, within one in-flight call):
+To stop one running or queued campaign, use the campaign's numeric ID from
+its detail page or a verified external key. The halt is stored on the campaign
+and checked by every worker before its next SES call. In-flight calls can
+finish. Workers continue processing other campaigns.
 
-1. **One-command server/container stop (fastest, no client scope required):**
-   ```bash
-   python manage.py emergency_stop --all
-   ```
-   Or target one campaign by numeric ID or `external_key`:
+1. **On the server**, run this inside an existing Relay app container. This
+   also works when the public API is timing out, provided the database is
+   reachable.
    ```bash
    python manage.py emergency_stop <campaign_id_or_external_key>
    ```
-   Pass `--pause` to halt resumably without cancelling (`Campaign.status` stays
-   `sending`/`queued` and `send_halted_at` is set). The command runs a plain,
-   lock-free `UPDATE` on `Campaign`, so it never queues behind active sender
-   transactions.
+   Add `--pause` to allow resuming the campaign. Use `--all` only when every
+   running or queued campaign must halt.
 2. **CLI:** `datamailer operator campaigns stop <external_key> --confirm` (or `pause`).
 3. **Web UI:** Open the campaign detail page and click **Stop** (or **Pause**).
+
+For planned worker maintenance, check that the shared campaign queue has no
+running or runnable batches before stopping replicas. Keep the Compose stop
+budget of 40 seconds so Relay has its configured 25 seconds to drain in-flight
+sends and time to finalize outcomes and requeue pending recipients. A manual
+`docker stop -t 3` overrides that budget. During Weekly #308 on 2026-12-21,
+that override stopped seven campaign workers mid-send. Docker issued SIGKILL
+when the three-second window expired. An exit code of 137 records SIGKILL.
+Confirm its cause using the Docker daemon and host kernel journals, plus
+cgroup memory events when available.
 
 
 ## Campaign capacity and PostgreSQL headroom
