@@ -54,10 +54,16 @@ def acceptance_gap(client, now, policy):
     if expected_count == 0:
         return None
 
-    # Allow three expected inter-arrival periods. Sparse hours (<12/hr) keep at
-    # least a 60-minute floor so a single-hour spike 7 days ago (e.g. 5/hr -> 36m)
-    # cannot trigger false alerts during normal quiet periods.
-    floor_minutes = 60 if expected_count < 12 else 15
+    # Allow three expected inter-arrival periods with rate-tiered floors:
+    # - <12/hr: 60m floor (sparse hours)
+    # - 12..59/hr: 45m floor (moderate/quiet-hour bursts routinely see 15-31m gaps)
+    # - >=60/hr: 15m floor (sustained >=1/min traffic)
+    if expected_count < 12:
+        floor_minutes = 60
+    elif expected_count < 60:
+        floor_minutes = 45
+    else:
+        floor_minutes = 15
     threshold_minutes = max(floor_minutes, math.ceil(180 / expected_count))
     cutoff = now - timedelta(minutes=threshold_minutes)
     messages = TransactionalMessage.objects.filter(client=client, created_at__lte=now)
