@@ -48,7 +48,10 @@ the queued-age monitor reports the unresolved message for operator recovery.
 client with at least 70 acceptances in the trailing seven days (10/day) pages
 when its latest acceptance exceeds three expected inter-arrival periods from the
 matching hour seven days earlier, with rate-tiered floors (`90` minutes for
-`<12/hr`, `45` minutes for `12..59/hr`, `15` minutes for `>=60/hr`). All hours are active by
+`<12/hr`, `45` minutes for `12..59/hr`, `15` minutes for `>=60/hr`) and an
+adaptive floor of `1.5x` the client's 98th-percentile inter-arrival gap over
+the trailing seven days so routine overnight silence on bursty websites does
+not page. All hours are active by
 default: CMP serves a global audience. Clients with no traffic history do not
 page. An explicitly configured quiet hour suppresses the gap check until a
 full active hour has elapsed. With a healthy scheduler, detection is at the

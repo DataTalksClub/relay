@@ -73,6 +73,25 @@ def acceptance_gap(client, now, policy):
     baseline = messages.filter(created_at__gte=now - timedelta(days=7)).count()
     if baseline < max(1, policy["min_daily"] * 7):
         return None
+    # Guard against bursty or overnight-quiet clients whose 7-day history
+    # already includes routine multi-hour silence: raise the threshold to at
+    # least 1.5x the 98th-percentile inter-arrival gap in the trailing 7 days.
+    timestamps = list(
+        messages.filter(created_at__gte=now - timedelta(days=7))
+        .order_by("created_at")
+        .values_list("created_at", flat=True)
+    )
+    if len(timestamps) >= 10:
+        gaps = sorted(
+            (timestamps[index] - timestamps[index - 1]).total_seconds() / 60.0
+            for index in range(1, len(timestamps))
+        )
+        p98_gap = gaps[int(len(gaps) * 0.98)]
+        adaptive_floor = math.ceil(p98_gap * 1.5)
+        if adaptive_floor > threshold_minutes:
+            threshold_minutes = adaptive_floor
+            if latest > now - timedelta(minutes=threshold_minutes):
+                return None
     # Tell "caller stopped sending" apart from "sends fail before acceptance":
     # API calls the middleware counted since the last acceptance. Counters
     # expire after a day, so a longer gap only reports its last 24 hours. The

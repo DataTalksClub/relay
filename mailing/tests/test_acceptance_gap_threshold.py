@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from mailing.models import Client, Organization, TransactionalMessage
+from mailing.models import Client, Contact, EmailTemplate, Organization, TransactionalMessage
 from mailing.services import transactional_monitor as monitor
 from mailing.tests.test_transactional_monitor import seed_expected_hour, seed_history
 
@@ -84,3 +84,44 @@ def test_acceptance_gap_opt_out_keeps_other_checks(client_record, settings):
 
     settings.RELAY_TRANSACTIONAL_MONITOR_CLIENTS = {str(client_record.pk): {"acceptance_gap": False}}
     assert monitor.client_alerts(client_record, now) == []
+
+
+def test_overnight_quiet_website_uses_adaptive_p98_gap_floor(client_record):
+    # Replay of 2026-12-22T07:00:18Z client 4 (aisl-website) false alert:
+    # expected_hour_count=8 on Dec 15 07:00Z, baseline=201, gap=405m since 00:15:16Z,
+    # while the trailing 7 days routinely have 6.7-12.6h overnight gaps.
+    contact = Contact.objects.create(email="aisl@example.invalid")
+    template = EmailTemplate.objects.create(client=client_record, key="signup", name="Signup", subject="Hi")
+    now = datetime(2026, 12, 22, 7, 0, 18, tzinfo=UTC)
+    timestamps = []
+    # Reference hour (Dec 15 07:00Z) had 8 sends.
+    ref_start = datetime(2026, 12, 15, 7, 0, 0, tzinfo=UTC)
+    timestamps.extend(ref_start + timedelta(minutes=index * 5) for index in range(8))
+    # Remaining 6 days: ~28 daytime sends/day (08:00Z-22:00Z) with ~10h overnight gaps,
+    # plus a final send at 2026-12-22T00:15:16Z (405m before now).
+    for day in range(7):
+        day_base = datetime(2026, 12, 15, 10, 0, 0, tzinfo=UTC) + timedelta(days=day)
+        count = 20 if day < 6 else 10
+        timestamps.extend(day_base + timedelta(minutes=index * 35) for index in range(count))
+    timestamps.append(datetime(2026, 12, 22, 0, 15, 16, tzinfo=UTC))
+
+    created = TransactionalMessage.objects.bulk_create([
+        TransactionalMessage(
+            client=client_record, contact=contact, email=contact.email,
+            template=template, template_key=template.key, subject="Hi",
+        )
+        for _ in timestamps
+    ])
+    for message, ts in zip(created, timestamps, strict=True):
+        TransactionalMessage.objects.filter(pk=message.pk).update(created_at=ts)
+
+    # Normal 405m overnight gap stays silent.
+    assert monitor.client_alerts(client_record, now) == []
+
+    # A genuine ~20h outage (past 1.5x p98 overnight gap) still alerts.
+    long_outage = datetime(2026, 12, 22, 20, 0, 0, tzinfo=UTC)
+    alerts = monitor.client_alerts(client_record, long_outage)
+    assert len(alerts) == 1
+    assert alerts[0]["kind"] == "acceptance_gap"
+    assert alerts[0]["gap_minutes"] == 1184
+    assert alerts[0]["threshold_minutes"] > 405
