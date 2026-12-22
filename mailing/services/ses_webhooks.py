@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.hashes import SHA1, SHA256
 from django.conf import settings
 from django.db import IntegrityError, connection, transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -1096,7 +1097,14 @@ def _apply_reconcile_timeouts():
         cursor.execute(f"SET LOCAL statement_timeout = {_reconcile_statement_timeout_ms()}")
 
 
-def reconcile_uncorrelated_ses_events(campaign_id=None, *, limit=None, after_id=None, time_budget_seconds=None):
+def reconcile_uncorrelated_ses_events(
+    campaign_id=None,
+    *,
+    limit=None,
+    after_id=None,
+    after_created_at=None,
+    time_budget_seconds=None,
+):
     """Correlate stored-uncorrelated SES events whose message id is now committed.
 
     A webhook can reach us before the sender commits ses_message_id; it is
@@ -1105,9 +1113,12 @@ def reconcile_uncorrelated_ses_events(campaign_id=None, *, limit=None, after_id=
     its status/counter effects are applied exactly once even with concurrent
     reconcilers. Returns counts; everything is logged.
 
-    Fairness/bounds (early-SES recovery): ``after_id`` is a cursor — only rows
-    with ``pk > after_id`` are considered, ordered by id. Callers rotate the
-    cursor across passes (see ``send_reconcile.reconcile_early_ses_events``)
+    Fairness/bounds (early-SES recovery): ``(after_created_at, after_id)`` is a
+    keyset cursor ordered by ``(created_at, id)`` so PostgreSQL can use the
+    partial index ``email_evt_uncorr_created_id_idx`` directly without sorting
+    or scanning ``email_events_pkey``. Callers passing only ``after_id`` still
+    work (the row's ``created_at`` is resolved via a single PK lookup). Callers
+    rotate the cursor across passes (see ``send_reconcile.reconcile_early_ses_events``)
     so a block of old unmatchable misses can never starve later candidates:
     the cursor always advances past what was scanned, and a full cycle ends
     with ``has_more=False``. ``limit`` caps events scanned per pass;
@@ -1128,10 +1139,11 @@ def reconcile_uncorrelated_ses_events(campaign_id=None, *, limit=None, after_id=
     scan_started = monotonic()
     per_event_ms: list[float] = []
     now = timezone.now()
+    cutoff = now - timedelta(days=RECONCILE_LOOKBACK_DAYS)
     events = EmailEvent.objects.filter(
         campaign_recipient__isnull=True,
         transactional_message__isnull=True,
-        created_at__gte=now - timedelta(days=RECONCILE_LOOKBACK_DAYS),
+        created_at__gte=cutoff,
     ).exclude(provider_event_id="").exclude(metadata__ses_message_id__isnull=True).exclude(metadata__ses_message_id="")
     if campaign_id is not None:
         message_ids = list(
@@ -1139,21 +1151,44 @@ def reconcile_uncorrelated_ses_events(campaign_id=None, *, limit=None, after_id=
             .values_list("ses_message_id", flat=True)
         )
         events = events.filter(metadata__ses_message_id__in=message_ids)
+    cursor_created_at = parse_datetime(after_created_at) if isinstance(after_created_at, str) else after_created_at
+    if cursor_created_at is not None and timezone.is_naive(cursor_created_at):
+        cursor_created_at = timezone.make_aware(cursor_created_at)
     if after_id is not None:
-        events = events.filter(pk__gt=after_id)
+        if cursor_created_at is None:
+            cursor_created_at = (
+                EmailEvent.objects.filter(pk=after_id).values_list("created_at", flat=True).first()
+            )
+        if cursor_created_at is not None:
+            if cursor_created_at > cutoff:
+                events = events.filter(created_at__gte=cursor_created_at)
+            events = events.filter(
+                Q(created_at__gt=cursor_created_at)
+                | Q(created_at=cursor_created_at, pk__gt=after_id)
+            )
+        else:
+            events = events.filter(pk__gt=after_id)
     batch_limit = RECONCILE_MAX_EVENTS if limit is None else max(1, int(limit))
     with transaction.atomic():
         _apply_reconcile_timeouts()
-        rows = list(events.order_by("id").values_list("pk", "created_at")[:batch_limit + 1])
+        rows = list(events.order_by("created_at", "id").values_list("pk", "created_at")[:batch_limit + 1])
     has_more = len(rows) > batch_limit
     candidate_rows = rows[:batch_limit]
-    candidate_ids = [pk for pk, _ in candidate_rows]
     oldest_age_seconds = max(0.0, (now - min(created for _, created in candidate_rows)).total_seconds()) if candidate_rows else 0.0
-    result = {"candidates": len(candidate_ids), "reconciled": 0, "still_uncorrelated": 0, "errors": 0,
-              "skipped_ambiguous": 0, "last_id": after_id, "pending_refresh": [],
-              "has_more": has_more, "oldest_age_seconds": round(oldest_age_seconds, 1)}
+    result = {
+        "candidates": len(candidate_rows),
+        "reconciled": 0,
+        "still_uncorrelated": 0,
+        "errors": 0,
+        "skipped_ambiguous": 0,
+        "last_id": after_id,
+        "last_created_at": cursor_created_at.isoformat() if cursor_created_at is not None else None,
+        "pending_refresh": [],
+        "has_more": has_more,
+        "oldest_age_seconds": round(oldest_age_seconds, 1),
+    }
     campaign_ids = set()
-    for event_id in candidate_ids:
+    for event_id, event_created_at in candidate_rows:
         if time_budget_seconds is not None and (monotonic() - scan_started) >= time_budget_seconds:
             # Cutoff BEFORE attempting this row: last_id covers only attempted
             # rows, so the next cursor pass resumes here — nothing is skipped.
@@ -1165,6 +1200,7 @@ def reconcile_uncorrelated_ses_events(campaign_id=None, *, limit=None, after_id=
         # pass never re-scans it in the same cycle. On budget cutoff (above)
         # last_id stays behind — the next pass resumes at the unattempted row.
         result["last_id"] = event_id
+        result["last_created_at"] = event_created_at.isoformat() if event_created_at is not None else None
         try:
             with transaction.atomic():
                 _apply_reconcile_timeouts()

@@ -11,8 +11,10 @@ Uses fake SES/simulator state only — no real mail. SQLite-safe.
 
 import threading
 import time
+from datetime import timedelta
 
 import pytest
+from django.core.cache import cache
 from django.db.utils import OperationalError
 from django.utils import timezone
 
@@ -25,12 +27,20 @@ from mailing.models import (
     Contact,
     EmailEvent,
     EmailEventType,
+    EmailTemplate,
     Organization,
     Subscription,
     SubscriptionStatus,
+    TransactionalMessage,
+    TransactionalMessageStatus,
 )
 from mailing.services import ses_webhooks as webhooks
-from mailing.services.send_reconcile import reconcile_early_ses_events
+from mailing.services.send_reconcile import (
+    EARLY_SWEEP_CURSOR_CACHE_KEY,
+    EARLY_SWEEP_IDLE_CACHE_KEY,
+    reconcile_early_ses_events,
+)
+from mailing.services.ses_monitor import check_ses_outcome_gap
 from mailing.services.ses_webhooks import reconcile_uncorrelated_ses_events
 
 pytestmark = pytest.mark.django_db
@@ -326,3 +336,120 @@ def test_refresh_tail_stops_at_budget_cutoff_with_two_campaigns(monkeypatch):
         f"\n[refresh-cutoff] reconciled={result['reconciled']} "
         f"attempted_refresh={attempted} pending_refresh={result['pending_refresh']}"
     )
+
+
+def test_keyset_cursor_handles_equal_and_out_of_order_timestamps():
+    """Keyset pagination on (created_at, id) visits every row even when
+    concurrent inserts produce equal timestamps or a higher PK with an earlier
+    created_at."""
+    _, recipients = _make_campaign("keyset", count=3)
+    for idx, recipient in enumerate(recipients):
+        _commit_sent(recipient, f"ses-keyset-{idx}")
+
+    base = timezone.now() - timedelta(minutes=5)
+    e0 = _uncorrelated("sns-keyset-0", "ses-keyset-0", "delivery")
+    e1 = _uncorrelated("sns-keyset-1", "ses-keyset-1", "delivery")
+    e2 = _uncorrelated("sns-keyset-2", "ses-keyset-2", "delivery")
+    # e2 has higher PK than e0/e1, but an earlier created_at; e0 and e1 share
+    # the exact same timestamp so id breaks the tie.
+    EmailEvent.objects.filter(pk=e0.pk).update(created_at=base + timedelta(seconds=2))
+    EmailEvent.objects.filter(pk=e1.pk).update(created_at=base + timedelta(seconds=2))
+    EmailEvent.objects.filter(pk=e2.pk).update(created_at=base + timedelta(seconds=1))
+
+    visited = []
+    after_id = None
+    after_created_at = None
+    for _ in range(3):
+        page = reconcile_uncorrelated_ses_events(
+            limit=1, after_id=after_id, after_created_at=after_created_at, time_budget_seconds=10,
+        )
+        assert page["reconciled"] == 1
+        assert page["last_id"] is not None
+        assert page["last_created_at"] is not None
+        visited.append(page["last_id"])
+        after_id = page["last_id"]
+        after_created_at = page["last_created_at"]
+
+    assert visited == [e2.pk, e0.pk, e1.pk]
+    tail = reconcile_uncorrelated_ses_events(
+        limit=1, after_id=after_id, after_created_at=after_created_at, time_budget_seconds=10,
+    )
+    assert tail["candidates"] == 0 and tail["has_more"] is False
+
+
+def test_early_transactional_delivery_clears_ses_outcome_gap():
+    """An early uncorrelated SES delivery for a TransactionalMessage is
+    recovered by reconcile_early_ses_events and clears ses_outcome_gap."""
+    cache.delete(EARLY_SWEEP_CURSOR_CACHE_KEY)
+    cache.delete(EARLY_SWEEP_IDLE_CACHE_KEY)
+
+    org = Organization.objects.create(name="TxOrg", slug="tx-org-early")
+    client = Client.objects.create(organization=org, name="TxClient", slug="tx-client-early")
+    contact = Contact.objects.create(email="tx-early@example.com", verified_at=timezone.now())
+    template = EmailTemplate.objects.create(
+        client=client,
+        key="course-registered",
+        name="Course Registered",
+    )
+    now = timezone.now()
+    sent_at = now - timedelta(hours=3)
+    message = TransactionalMessage.objects.create(
+        client=client,
+        contact=contact,
+        template=template,
+        template_key="course-registered",
+        status=TransactionalMessageStatus.SENT,
+        ses_message_id="ses-tx-early-106294",
+        sent_at=sent_at,
+    )
+    event = EmailEvent.objects.create(
+        event_type=EmailEventType.DELIVERED,
+        provider_event_id="sns-tx-early-106294",
+        metadata={
+            "ses_message_id": "ses-tx-early-106294",
+            "notification_type": "delivery",
+            "event_timestamp": (sent_at - timedelta(milliseconds=200)).isoformat(),
+            "received_at": (sent_at - timedelta(milliseconds=150)).isoformat(),
+        },
+    )
+
+    alert_before = check_ses_outcome_gap(now, threshold=1)
+    assert alert_before is not None
+    assert message.pk in alert_before["message_ids"]
+
+    sweep = reconcile_early_ses_events(limit=100, time_budget_seconds=10)
+    assert sweep["reconciled"] == 1
+
+    message.refresh_from_db()
+    event.refresh_from_db()
+    assert message.delivered_at is not None
+    assert event.transactional_message_id == message.pk
+    assert check_ses_outcome_gap(now, threshold=1) is None
+
+
+def test_early_sweep_persists_dict_cursor_and_accepts_legacy_int_cursor():
+    """Shared scheduler cursor stores {id, created_at} and also tolerates a
+    legacy integer cursor left in cache across deploys."""
+    cache.delete(EARLY_SWEEP_CURSOR_CACHE_KEY)
+    cache.delete(EARLY_SWEEP_IDLE_CACHE_KEY)
+
+    _, recipients = _make_campaign("cur", count=2)
+    _commit_sent(recipients[0], "ses-cur-0")
+    _commit_sent(recipients[1], "ses-cur-1")
+    e0 = _uncorrelated("sns-cur-0", "ses-cur-0", "delivery")
+    e1 = _uncorrelated("sns-cur-1", "ses-cur-1", "delivery")
+
+    first = reconcile_early_ses_events(limit=1, max_cycles=1, time_budget_seconds=10)
+    assert first["reconciled"] == 1
+    assert first["has_more"] is True
+    cached = cache.get(EARLY_SWEEP_CURSOR_CACHE_KEY)
+    assert isinstance(cached, dict)
+    assert cached["id"] == e0.pk
+    assert cached["created_at"]
+
+    # Overwrite with a legacy int cursor to verify backwards compatibility.
+    cache.set(EARLY_SWEEP_CURSOR_CACHE_KEY, e0.pk, timeout=60)
+    second = reconcile_early_ses_events(limit=1, max_cycles=1, time_budget_seconds=10)
+    assert second["reconciled"] == 1
+    assert EmailEvent.objects.get(pk=e1.pk).campaign_recipient_id == recipients[1].pk
+

@@ -305,12 +305,19 @@ def reconcile_early_ses_events(*, limit=EARLY_SWEEP_DEFAULT_LIMIT,
             logger.debug("ses_early_sweep skipped_idle backlog=%s", backlog_now)
             return total
     cursor = after_id
+    cursor_created_at = None
     if cursor is None:
         try:
             cached = cache.get(EARLY_SWEEP_CURSOR_CACHE_KEY)
-            cursor = int(cached) if cached is not None else None
+            if isinstance(cached, dict):
+                raw_id = cached.get("id")
+                cursor = int(raw_id) if raw_id is not None else None
+                cursor_created_at = cached.get("created_at")
+            elif cached is not None:
+                cursor = int(cached)
         except (TypeError, ValueError):
             cursor = None
+            cursor_created_at = None
     if after_id is None:
         # Carry-over count repairs first: bounded, within this pass's budget.
         try:
@@ -339,7 +346,7 @@ def reconcile_early_ses_events(*, limit=EARLY_SWEEP_DEFAULT_LIMIT,
         cycles += 1
         try:
             result = reconcile_uncorrelated_ses_events(
-                limit=limit, after_id=cursor,
+                limit=limit, after_id=cursor, after_created_at=cursor_created_at,
                 time_budget_seconds=remaining,
             )
         except Exception:  # noqa: BLE001 - batch failure keeps the cursor; next pass retries
@@ -362,6 +369,7 @@ def reconcile_early_ses_events(*, limit=EARLY_SWEEP_DEFAULT_LIMIT,
             p95_samples.append(result["p95_event_ms"])
         total["passes"] += 1
         cursor = result.get("last_id", cursor)
+        cursor_created_at = result.get("last_created_at", cursor_created_at)
         has_more = bool(result.get("has_more"))
         if not result.get("candidates"):
             has_more = False
@@ -375,7 +383,11 @@ def reconcile_early_ses_events(*, limit=EARLY_SWEEP_DEFAULT_LIMIT,
     if after_id is None:
         try:
             if has_more and cursor is not None:
-                cache.set(EARLY_SWEEP_CURSOR_CACHE_KEY, cursor, timeout=86400)
+                cache.set(
+                    EARLY_SWEEP_CURSOR_CACHE_KEY,
+                    {"id": cursor, "created_at": cursor_created_at},
+                    timeout=86400,
+                )
             else:
                 cache.delete(EARLY_SWEEP_CURSOR_CACHE_KEY)
                 if total["reconciled"] == 0 and total["errors"] == 0 and not pending_ids:
