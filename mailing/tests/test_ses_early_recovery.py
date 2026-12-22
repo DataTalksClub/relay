@@ -15,6 +15,7 @@ from datetime import timedelta
 
 import pytest
 from django.core.cache import cache
+from django.db import connection
 from django.db.utils import OperationalError
 from django.utils import timezone
 
@@ -452,4 +453,20 @@ def test_early_sweep_persists_dict_cursor_and_accepts_legacy_int_cursor():
     second = reconcile_early_ses_events(limit=1, max_cycles=1, time_budget_seconds=10)
     assert second["reconciled"] == 1
     assert EmailEvent.objects.get(pk=e1.pk).campaign_recipient_id == recipients[1].pk
+
+
+def test_uncorr_created_id_index_exists_on_postgres():
+    """On PostgreSQL, migration 0069 creates the partial (created_at, id) index
+    used by reconcile_uncorrelated_ses_events and _uncorrelated_backlog."""
+    if connection.vendor != "postgresql":
+        pytest.skip("PostgreSQL-only partial index check")
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT indexdef FROM pg_indexes WHERE tablename = %s AND indexname = %s",
+            ["email_events", "email_evt_uncorr_created_id_idx"],
+        )
+        row = cursor.fetchone()
+    assert row is not None
+    assert "(created_at, id)" in row[0]
+
 
