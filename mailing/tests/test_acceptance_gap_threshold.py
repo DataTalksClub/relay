@@ -125,3 +125,14 @@ def test_overnight_quiet_website_uses_adaptive_p98_gap_floor(client_record):
     assert alerts[0]["kind"] == "acceptance_gap"
     assert alerts[0]["gap_minutes"] == 1184
     assert alerts[0]["threshold_minutes"] > 405
+
+
+def test_hourly_cron_40m_gap_with_seven_expected_does_not_page(client_record):
+    # Replay of 2026-12-22T13:00:24Z client 6 (Hetzner Maintenance) alert:
+    # expected_hour_count=7, gap 40m, threshold 26m (the pre-90m-floor ceil(180/7)).
+    last = datetime(2026, 12, 22, 12, 20, 2, tzinfo=UTC)
+    seed_history(client_record, last)
+    now = last + timedelta(minutes=40, seconds=22)
+    seed_expected_hour(client_record, now, count=7)
+
+    assert monitor.client_alerts(client_record, now) == []
