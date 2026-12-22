@@ -76,6 +76,22 @@ in `/var/log/coolify-healthcheck.log` on contabo-b has a matching acceptance.
 Then the gap is expected. It resolves on the client's next accepted message,
 usually the next digest.
 
+Client 6 (Hetzner Maintenance) is an hourly cron sender, not event-driven. On
+2026-12-22 13:00Z it paged `acceptance_gap` with `gap_minutes: 40`,
+`expected_hour_count: 7`, `threshold_minutes: 26`. That is a normal gap for an
+hourly sender: the 26m threshold comes from the pre-floor formula. The 90m
+floor for hours with fewer than 12 expected requests (`6ca397a`, `07f807c`)
+stops this page, and
+`test_hourly_cron_40m_gap_with_seven_expected_does_not_page` (`a06a4c6`) covers
+it. Live check at 2026-12-22 ~13:20Z: `/health/ready` returned 200 with
+`image_tag=20261218-063330-ad251c9`. That image predates the floor commits
+(none is an ancestor of `ad251c9`), so the alert came from the old deploy. No
+Relay bug or config change is needed. The gap clears once main is deployed
+(the Deploy workflow for `a06a4c6` was still running). The production DB was
+not queried, so failed/stuck delivery counts for client 6 are not
+independently verified here. Run the `acceptance_gap` payload's
+`requests_in_gap` / `errors_in_gap` check if it pages again after the deploy.
+
 `RELAY_TRANSACTIONAL_MONITOR_CLIENTS` is JSON keyed by numeric client ID, e.g.
 `{"2":{"min_daily":10,"timezone":"Europe/Berlin","quiet_hours":[0,1,2,3,4,5],"error_percent":20,"min_requests":5,"min_requests_4xx":20}}`.
 Use `enabled:false` for a client to disable its checks. Use `acceptance_gap:false` to disable only the silence check for event-driven callers (client 7 `contabo-monitors`); its API error checks stay active. Relay-side HTTP 5xx page
