@@ -52,3 +52,15 @@ def test_high_rate_hour_twelve_messages_uses_15_minute_floor(client_record):
     assert len(alerts) == 1
     assert alerts[0]["threshold_minutes"] == 15
     assert TransactionalMessage.objects.filter(client=client_record).count() == 112
+
+
+def test_acceptance_gap_opt_out_keeps_other_checks(client_record, settings):
+    # Client 7 (event-driven) 2026-12-22T03:10Z: expected_hour_count=1, gap 1025m.
+    last = datetime(2026, 12, 21, 10, 5, 1, tzinfo=UTC)
+    seed_history(client_record, last)
+    now = last + timedelta(minutes=1025)
+    seed_expected_hour(client_record, now, count=1)
+    assert monitor.client_alerts(client_record, now)[0]["kind"] == "acceptance_gap"
+
+    settings.RELAY_TRANSACTIONAL_MONITOR_CLIENTS = {str(client_record.pk): {"acceptance_gap": False}}
+    assert monitor.client_alerts(client_record, now) == []

@@ -73,7 +73,7 @@ usually the next digest.
 
 `RELAY_TRANSACTIONAL_MONITOR_CLIENTS` is JSON keyed by numeric client ID, e.g.
 `{"2":{"min_daily":10,"timezone":"Europe/Berlin","quiet_hours":[0,1,2,3,4,5],"error_percent":20,"min_requests":5,"min_requests_4xx":20}}`.
-Use `enabled:false` for a client to disable its checks. Relay-side HTTP 5xx page
+Use `enabled:false` for a client to disable its checks. Use `acceptance_gap:false` to disable only the silence check for event-driven callers (client 7 `contabo-monitors`); its API error checks stay active. Relay-side HTTP 5xx page
 at >=20% over the last 15 minutes with at least 5 requests, including at night,
 so a real server outage is never muted. Client-side HTTP 4xx (bad input, bad or
 revoked key, operator auth probes) contribute to a combined 4xx/5xx check:

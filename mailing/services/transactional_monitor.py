@@ -37,7 +37,7 @@ def acceptance_gap(client, now, policy):
     expected rate for this weekday and hour. An empty historical slot is
     expected silence, so it cannot open an incident.
     """
-    if policy.get("enabled", True) is False:
+    if policy.get("enabled", True) is False or policy.get("acceptance_gap", True) is False:
         return None
     zone = ZoneInfo(policy["timezone"])
     local_now = now.astimezone(zone)
