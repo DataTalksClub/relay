@@ -88,7 +88,7 @@ def test_high_volume_same_hour_stop_pages_once_and_resolves(client_record):
     first = monitor.check_transactional_health(now=now, force=True)
     assert [item["kind"] for item in first] == ["acceptance_gap"]
     assert first[0]["expected_hour_count"] == 3
-    assert first[0]["threshold_minutes"] == 60
+    assert first[0]["threshold_minutes"] == 90
     assert monitor.check_transactional_health(now=now + timedelta(minutes=10), force=True) == []
     assert monitor.send_monitor_alert.call_count == 1
 

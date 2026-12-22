@@ -46,7 +46,9 @@ the queued-age monitor reports the unresolved message for operator recovery.
 
 `run_relay_scheduler` also checks transactional acceptance every 15 seconds. A
 client with at least 70 acceptances in the trailing seven days (10/day) pages
-when its latest acceptance is at least 60 minutes old. All hours are active by
+when its latest acceptance exceeds three expected inter-arrival periods from the
+matching hour seven days earlier, with rate-tiered floors (`90` minutes for
+`<12/hr`, `45` minutes for `12..59/hr`, `15` minutes for `>=60/hr`). All hours are active by
 default: CMP serves a global audience. Clients with no traffic history do not
 page. An explicitly configured quiet hour suppresses the gap check until a
 full active hour has elapsed. With a healthy scheduler, detection is at the

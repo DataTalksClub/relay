@@ -24,22 +24,25 @@ def client_record():
     return Client.objects.create(organization=org, name="Hetzner Maintenance", slug="hetzner-gap")
 
 
-def test_sparse_hour_five_messages_keeps_60_minute_floor(client_record):
-    # Replay of 2026-12-21T09:00:29Z client 6 false alert: expected_hour_count=5
-    # previously dropped threshold_minutes to 36 and paged on a normal 45m gap.
-    last = datetime(2026, 12, 21, 8, 15, 1, tzinfo=UTC)
+def test_sparse_hour_uses_90_minute_floor(client_record):
+    # Replay of 2026-12-21T09:00:29Z and 2026-12-22T03:50:17Z client 6 false alerts:
+    # expected_hour_count=5..6 previously dropped threshold_minutes to 36m/30m and
+    # paged on normal 30-65m hourly-cron gaps.
+    last = datetime(2026, 12, 22, 3, 20, 2, tzinfo=UTC)
     seed_history(client_record, last)
-    at_45m = last + timedelta(minutes=45, seconds=28)
-    seed_expected_hour(client_record, at_45m, count=5)
+    at_30m = last + timedelta(minutes=30, seconds=15)
+    seed_expected_hour(client_record, at_30m, count=6)
 
-    assert monitor.client_alerts(client_record, at_45m) == []
+    assert monitor.client_alerts(client_record, at_30m) == []
+    assert monitor.client_alerts(client_record, last + timedelta(minutes=65)) == []
 
-    at_61m = last + timedelta(minutes=61)
-    alerts = monitor.client_alerts(client_record, at_61m)
+    at_91m = last + timedelta(minutes=91)
+    seed_expected_hour(client_record, at_91m, count=6)
+    alerts = monitor.client_alerts(client_record, at_91m)
     assert len(alerts) == 1
     assert alerts[0]["kind"] == "acceptance_gap"
-    assert alerts[0]["threshold_minutes"] == 60
-    assert alerts[0]["gap_minutes"] == 61
+    assert alerts[0]["threshold_minutes"] == 90
+    assert alerts[0]["gap_minutes"] == 91
 
 
 def test_moderate_rate_hour_uses_45_minute_floor(client_record):

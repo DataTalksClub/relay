@@ -55,11 +55,11 @@ def acceptance_gap(client, now, policy):
         return None
 
     # Allow three expected inter-arrival periods with rate-tiered floors:
-    # - <12/hr: 60m floor (sparse hours)
+    # - <12/hr: 90m floor (sparse hours and hourly crons routinely see 60-65m gaps)
     # - 12..59/hr: 45m floor (moderate/quiet-hour bursts routinely see 15-31m gaps)
     # - >=60/hr: 15m floor (sustained >=1/min traffic)
     if expected_count < 12:
-        floor_minutes = 60
+        floor_minutes = 90
     elif expected_count < 60:
         floor_minutes = 45
     else:
