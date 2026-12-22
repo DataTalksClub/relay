@@ -477,8 +477,11 @@ def link_identity(contact_id, metadata):
     return ""
 
 
-@transaction.atomic
-def rollup_engagement_day(day):
+ROLLUP_HEARTBEAT_EVERY_ROWS = 5000
+ROLLUP_BULK_BATCH_SIZE = 500
+
+
+def rollup_engagement_day(day, *, heartbeat=None):
     """Fold one complete UTC day of events into the summary tables.
 
     Single streaming pass over the day's rollup-relevant rows: the
@@ -489,6 +492,10 @@ def rollup_engagement_day(day):
     ledger guarantees each Postgres day folds once, and the one-off
     Mailchimp-opens backfill folds the raw-archive opens exactly once.
     Extremes merge by min/max and are safe to re-merge.
+
+    The read-only scan runs outside ``transaction.atomic()`` so ``heartbeat``
+    pulses (including DB heartbeat updates) commit immediately during large
+    days instead of starving container healthchecks or the watchdog.
     """
     start = timezone.make_aware(datetime.combine(day, datetime.min.time()))
     end = start + timedelta(days=1)
@@ -504,7 +511,7 @@ def rollup_engagement_day(day):
     for row_index, (contact_id, audience_id, client_id, campaign_id, url, metadata,
                     created_at, event_type) in enumerate(
             day_queryset.filter(event_type__in=ROLLUP_TYPES).order_by()
-            .values_list(*columns).iterator(chunk_size=5000), start=1):
+            .values_list(*columns).iterator(chunk_size=ROLLUP_HEARTBEAT_EVERY_ROWS), start=1):
         erased = isinstance(metadata, dict) and bool(
             metadata.get("erased") or metadata.get("source_history_erased"))
         if event_type in (EmailEventType.OPEN, EmailEventType.CLICK) and contact_id and not erased:
@@ -532,23 +539,26 @@ def rollup_engagement_day(day):
             identity = link_identity(contact_id, metadata)
             link_identities.setdefault((campaign_id, url), set()).add(
                 identity or f"row:{campaign_id}:{url}:{row_index}")
+        if heartbeat is not None and row_index % ROLLUP_HEARTBEAT_EVERY_ROWS == 0:
+            heartbeat()
 
     monthly_items = [
         (contact_id, audience_id, client_id, year_month, opens, clicks)
         for (contact_id, audience_id, client_id), (opens, clicks) in monthly_counts.items()
         if opens or clicks
     ]
-    _bulk_add_monthly_engagement(monthly_items)
-    bulk_merge_engagement_extremes(extremes)
-    for (campaign_id, url), count in link_totals.items():
-        stat, _ = CampaignLinkStat.objects.get_or_create(campaign_id=campaign_id, url=url)
-        # Totals accumulate exactly; uniques sum day-uniques (documented
-        # approximation: a repeat cross-day clicker on one link counts twice).
-        stat.total_clicks += count
-        stat.unique_clickers += len(link_identities[(campaign_id, url)])
-        stat.save(update_fields=["total_clicks", "unique_clickers", "updated_at"])
+    with transaction.atomic():
+        _bulk_add_monthly_engagement(monthly_items)
+        bulk_merge_engagement_extremes(extremes)
+        for (campaign_id, url), count in link_totals.items():
+            stat, _ = CampaignLinkStat.objects.get_or_create(campaign_id=campaign_id, url=url)
+            # Totals accumulate exactly; uniques sum day-uniques (documented
+            # approximation: a repeat cross-day clicker on one link counts twice).
+            stat.total_clicks += count
+            stat.unique_clickers += len(link_identities[(campaign_id, url)])
+            stat.save(update_fields=["total_clicks", "unique_clickers", "updated_at"])
 
-    EngagementRollupDay.objects.get_or_create(day=day)
+        EngagementRollupDay.objects.get_or_create(day=day)
     return {"day": str(day), "events": total}
 
 
@@ -563,7 +573,7 @@ def rollup_finished_engagement_days(*, today=None, max_days=None, heartbeat=None
     done, folded = 0, 0
     try:
         for day in pending_rollup_days(today=today, limit=max_days):
-            result = rollup_engagement_day(day)
+            result = rollup_engagement_day(day, heartbeat=heartbeat)
             done += 1
             folded += result["events"]
             if heartbeat is not None:
@@ -652,6 +662,45 @@ def fetch_monthly_existing(keys):
     return found
 
 
+def _pg_bulk_update_monthly(to_update, batch_size=ROLLUP_BULK_BATCH_SIZE):
+    """Update ContactMonthlyEngagement rows via unnest join on PostgreSQL."""
+    table = ContactMonthlyEngagement._meta.db_table
+    sql = (
+        f'UPDATE "{table}" AS t SET opens = v.opens, clicks = v.clicks '
+        f'FROM (SELECT * FROM unnest(%s::bigint[], %s::integer[], %s::integer[])) '
+        f'AS v(id, opens, clicks) WHERE t.id = v.id'
+    )
+    with connection.cursor() as cursor:
+        for index in range(0, len(to_update), batch_size):
+            batch = to_update[index:index + batch_size]
+            cursor.execute(sql, [
+                [obj.pk for obj in batch],
+                [obj.opens for obj in batch],
+                [obj.clicks for obj in batch],
+            ])
+
+
+def _pg_bulk_update_extremes(to_update, batch_size=ROLLUP_BULK_BATCH_SIZE):
+    """Update ContactEngagementSummary rows via unnest join on PostgreSQL."""
+    table = ContactEngagementSummary._meta.db_table
+    fields = [*EXTREME_FIELDS, "updated_at"]
+    set_clause = ", ".join(f'"{field}" = v."{field}"' for field in fields)
+    types = ", ".join("%s::timestamptz[]" for _ in fields)
+    cols = ", ".join(fields)
+    sql = (
+        f'UPDATE "{table}" AS t SET {set_clause} '
+        f'FROM (SELECT * FROM unnest(%s::bigint[], {types})) '
+        f'AS v(contact_id, {cols}) WHERE t.contact_id = v.contact_id'
+    )
+    with connection.cursor() as cursor:
+        for index in range(0, len(to_update), batch_size):
+            batch = to_update[index:index + batch_size]
+            params = [[obj.contact_id for obj in batch]]
+            for field in fields:
+                params.append([getattr(obj, field) for obj in batch])
+            cursor.execute(sql, params)
+
+
 def _bulk_add_monthly_engagement(items):
     """Add per-(contact, audience, client, month) open/click counts in bulk.
 
@@ -679,10 +728,13 @@ def _bulk_add_monthly_engagement(items):
                 contact_id=contact_id, audience_id=audience_id, client_id=client_id,
                 year_month=year_month, opens=opens, clicks=clicks))
     if to_update:
-        # Chunked: one giant CASE per field stalls (or blows the param
-        # limit) once a flush holds tens of thousands of contacts.
-        ContactMonthlyEngagement.objects.bulk_update(
-            to_update, ["opens", "clicks"], batch_size=500)
+        if connection.vendor == "postgresql":
+            _pg_bulk_update_monthly(to_update, batch_size=ROLLUP_BULK_BATCH_SIZE)
+        else:
+            # Chunked: one giant CASE per field stalls (or blows the param
+            # limit) once a flush holds tens of thousands of contacts.
+            ContactMonthlyEngagement.objects.bulk_update(
+                to_update, ["opens", "clicks"], batch_size=ROLLUP_BULK_BATCH_SIZE)
     if to_create:
         ContactMonthlyEngagement.objects.bulk_create(to_create, batch_size=1000)
 
@@ -728,10 +780,13 @@ def bulk_merge_engagement_extremes(extremes):
     if to_create:
         ContactEngagementSummary.objects.bulk_create(to_create, batch_size=1000)
     if to_update:
-        # Chunked: a single CASE-WHEN per contact stalls past a few thousand
-        # rows (observed: one 2000-row bulk_update burned an hour of CPU).
-        ContactEngagementSummary.objects.bulk_update(
-            to_update, [*EXTREME_FIELDS, "updated_at"], batch_size=500)
+        if connection.vendor == "postgresql":
+            _pg_bulk_update_extremes(to_update, batch_size=ROLLUP_BULK_BATCH_SIZE)
+        else:
+            # Chunked: a single CASE-WHEN per contact stalls past a few thousand
+            # rows (observed: one 2000-row bulk_update burned an hour of CPU).
+            ContactEngagementSummary.objects.bulk_update(
+                to_update, [*EXTREME_FIELDS, "updated_at"], batch_size=ROLLUP_BULK_BATCH_SIZE)
 
 
 def bulk_merge_open_extremes(extremes):

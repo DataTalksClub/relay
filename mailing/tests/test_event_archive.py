@@ -503,3 +503,66 @@ def test_reconcile_dry_run_diffs_without_writing(scope, mapped_campaign, opens_f
     assert not ContactMonthlyEngagement.objects.exists()
     assert not ContactEngagementSummary.objects.exists()
     assert fake_s3.objects == {}
+
+
+def test_rollup_engagement_day_pulses_heartbeat_outside_atomic_during_scan(scope, monkeypatch):
+    day = (timezone.now() - timedelta(days=2)).date()
+    ts = timezone.make_aware(datetime.combine(day, datetime.min.time())) + timedelta(hours=12)
+    for _ in range(5):
+        ev = EmailEvent.objects.create(
+            contact=scope["contact"],
+            client=scope["client"],
+            audience=scope["audience"],
+            campaign=scope["campaign"],
+            event_type=EmailEventType.OPEN,
+        )
+        EmailEvent.objects.filter(pk=ev.pk).update(created_at=ts)
+
+    monkeypatch.setattr(event_archive, "ROLLUP_HEARTBEAT_EVERY_ROWS", 2)
+    outer_depth = len(connection.atomic_blocks)
+    depths = []
+    result = rollup_engagement_day(
+        day, heartbeat=lambda: depths.append(len(connection.atomic_blocks)),
+    )
+
+    assert result["events"] == 5
+    assert depths == [outer_depth, outer_depth]
+
+
+def test_pg_bulk_update_helpers_chunk_unnest_queries(monkeypatch):
+    executed = []
+
+    class FakeCursor:
+        def execute(self, sql, params):
+            executed.append((sql, params))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(event_archive.connection, "cursor", lambda: FakeCursor())
+
+    monthly = [
+        ContactMonthlyEngagement(id=i, contact_id=i, audience_id=1, client_id=1,
+                                 year_month="2026-12", opens=i, clicks=i * 2)
+        for i in range(1, 4)
+    ]
+    event_archive._pg_bulk_update_monthly(monthly, batch_size=2)
+    assert len(executed) == 2
+    assert "unnest(" in executed[0][0]
+    assert executed[0][1] == [[1, 2], [1, 2], [2, 4]]
+    assert executed[1][1] == [[3], [3], [6]]
+
+    executed.clear()
+    now = timezone.now()
+    extremes = [
+        ContactEngagementSummary(contact_id=i, first_open_at=now, updated_at=now)
+        for i in range(10, 13)
+    ]
+    event_archive._pg_bulk_update_extremes(extremes, batch_size=2)
+    assert len(executed) == 2
+    assert "WHERE t.contact_id = v.contact_id" in executed[0][0]
+    assert executed[0][1][0] == [10, 11]
+    assert executed[1][1][0] == [12]
