@@ -92,6 +92,19 @@ not queried, so failed/stuck delivery counts for client 6 are not
 independently verified here. Run the `acceptance_gap` payload's
 `requests_in_gap` / `errors_in_gap` check if it pages again after the deploy.
 
+Client 4 (aisl-website) is event-driven by site signups. On 2026-12-22
+20:26:37Z it paged `acceptance_gap` with `gap_minutes: 180`,
+`expected_hour_count: 1`, `threshold_minutes: 180`. Prod DB on contabo-b (read
+at 20:34Z): last accepted messages 17:26:12Z/17:26:32Z (both `sent`),
+`TransactionalRequestMinute` 0 errors and 0 server errors since, 7-day status
+127 sent / 7 bounced. Root cause: a normal quiet evening; the deployed image
+`ad251c9` uses `ceil(180/expected)` with no adaptive floor. On main the p98
+gap floor (`07f807c`) lifts the threshold far above 180m because the trailing
+week has routine 7-12h gaps.
+`test_sparse_evening_180m_gap_with_one_expected_does_not_page` replays the
+prod hourly counts: it fails on `ad251c9` and passes on main. The alert stops
+once main is deployed.
+
 `RELAY_TRANSACTIONAL_MONITOR_CLIENTS` is JSON keyed by numeric client ID, e.g.
 `{"2":{"min_daily":10,"timezone":"Europe/Berlin","quiet_hours":[0,1,2,3,4,5],"error_percent":20,"min_requests":5,"min_requests_4xx":20}}`.
 Use `enabled:false` for a client to disable its checks. Use `acceptance_gap:false` to disable only the silence check for event-driven callers (client 7 `contabo-monitors`); its API error checks stay active. Relay-side HTTP 5xx page

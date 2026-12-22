@@ -136,3 +136,54 @@ def test_hourly_cron_40m_gap_with_seven_expected_does_not_page(client_record):
     seed_expected_hour(client_record, now, count=7)
 
     assert monitor.client_alerts(client_record, now) == []
+
+
+# Client 4 (aisl-website) prod hourly acceptance counts (UTC "MMDDHH": count),
+# 2026-12-15T20:00Z .. 2026-12-22T15:00Z, read from the prod DB on contabo-b.
+AISL_HOURLY_2026_12_15_TO_22 = {
+    "121520": 1, "121523": 5, "121600": 3, "121601": 2, "121602": 1, "121604": 2,
+    "121605": 1, "121607": 3, "121610": 4, "121613": 1, "121614": 1, "121616": 1,
+    "121700": 3, "121701": 1, "121705": 2, "121707": 1, "121710": 6, "121711": 29,
+    "121712": 3, "121713": 1, "121714": 2, "121715": 3, "121717": 1, "121801": 1,
+    "121805": 1, "121806": 2, "121807": 3, "121808": 1, "121811": 1, "121812": 1,
+    "121813": 1, "121814": 2, "121815": 5, "121816": 1, "121817": 2, "121818": 3,
+    "121819": 2, "121820": 1, "121908": 3, "121909": 1, "121918": 1, "121920": 1,
+    "121921": 1, "121923": 1, "122011": 2, "122013": 1, "122018": 4, "122019": 1,
+    "122021": 1, "122109": 1, "122114": 3, "122118": 1, "122119": 1, "122121": 2,
+    "122200": 1, "122207": 1, "122208": 1, "122215": 1,
+}
+
+
+def test_sparse_evening_180m_gap_with_one_expected_does_not_page(client_record):
+    # Replay of 2026-12-22T20:26:37Z client 4 (aisl-website) alert on ad251c9:
+    # expected_hour_count=1 (Dec 15 20:00Z), threshold 180m (ceil(180/1)),
+    # gap 180m since 17:26:32Z. Trailing 7 days hold routine 7-12h gaps, so the
+    # adaptive p98 floor (07f807c) lifts the threshold far above 180m.
+    contact = Contact.objects.create(email="aisl@example.invalid")
+    template = EmailTemplate.objects.create(client=client_record, key="signup", name="Signup", subject="Hi")
+    timestamps = []
+    for key, count in AISL_HOURLY_2026_12_15_TO_22.items():
+        hour = datetime(2026, int(key[:2]), int(key[2:4]), int(key[4:]), tzinfo=UTC)
+        timestamps.extend(hour + timedelta(minutes=index * 60 // count) for index in range(count))
+    timestamps += [
+        datetime(2026, 12, 22, 17, 26, 12, tzinfo=UTC),
+        datetime(2026, 12, 22, 17, 26, 32, tzinfo=UTC),
+    ]
+    created = TransactionalMessage.objects.bulk_create([
+        TransactionalMessage(
+            client=client_record, contact=contact, email=contact.email,
+            template=template, template_key=template.key, subject="Hi",
+        )
+        for _ in timestamps
+    ])
+    for message, ts in zip(created, timestamps, strict=True):
+        TransactionalMessage.objects.filter(pk=message.pk).update(created_at=ts)
+
+    now = datetime(2026, 12, 22, 20, 26, 37, tzinfo=UTC)
+    assert monitor.client_alerts(client_record, now) == []
+
+    # A day-long silence still pages once past 1.5x the p98 gap.
+    alerts = monitor.client_alerts(client_record, datetime(2026, 12, 23, 16, 30, tzinfo=UTC))
+    assert len(alerts) == 1
+    assert alerts[0]["kind"] == "acceptance_gap"
+    assert alerts[0]["threshold_minutes"] > 180
