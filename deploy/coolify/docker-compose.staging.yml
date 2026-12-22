@@ -657,7 +657,8 @@ services:
     depends_on:
       relay-pgbouncer-prod:
         condition: service_healthy
-    cpus: "0.2"
+    # Give the daily engagement rollup enough CPU to finish between heartbeat writes.
+    cpus: "1.0"
     mem_limit: 512m
     environment:
       RELAY_PGBOUNCER_HOST: relay-pgbouncer-prod
