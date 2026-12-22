@@ -241,7 +241,7 @@ services:
         condition: service_healthy
     environment:
       RELAY_PGBOUNCER_HOST: relay-pgbouncer-prod
-    cpus: "0.2"
+    cpus: "0.1"  # idle replica; trimmed to fund scheduler 1.0 CPU within the 8 CPU non-campaign budget
     mem_limit: 512m
     command: ["python", "manage.py", "db_worker", "--queue-name", "transactional", "--interval", "1"]
     healthcheck:
@@ -263,7 +263,7 @@ services:
         condition: service_healthy
     environment:
       RELAY_PGBOUNCER_HOST: relay-pgbouncer-prod
-    cpus: "0.2"
+    cpus: "0.1"  # idle replica; trimmed to fund scheduler 1.0 CPU within the 8 CPU non-campaign budget
     mem_limit: 512m
     command: ["python", "manage.py", "db_worker", "--queue-name", "transactional", "--interval", "1"]
     healthcheck:
@@ -285,7 +285,7 @@ services:
         condition: service_healthy
     environment:
       RELAY_PGBOUNCER_HOST: relay-pgbouncer-prod
-    cpus: "0.2"
+    cpus: "0.1"  # idle replica; trimmed to fund scheduler 1.0 CPU within the 8 CPU non-campaign budget
     mem_limit: 512m
     command: ["python", "manage.py", "db_worker", "--queue-name", "transactional", "--interval", "1"]
     healthcheck:
@@ -307,7 +307,7 @@ services:
         condition: service_healthy
     environment:
       RELAY_PGBOUNCER_HOST: relay-pgbouncer-prod
-    cpus: "0.2"
+    cpus: "0.1"  # idle replica; trimmed to fund scheduler 1.0 CPU within the 8 CPU non-campaign budget
     mem_limit: 512m
     command: ["python", "manage.py", "db_worker", "--queue-name", "transactional", "--interval", "1"]
     healthcheck:
@@ -329,7 +329,7 @@ services:
         condition: service_healthy
     environment:
       RELAY_PGBOUNCER_HOST: relay-pgbouncer-prod
-    cpus: "0.2"
+    cpus: "0.1"  # idle replica; trimmed to fund scheduler 1.0 CPU within the 8 CPU non-campaign budget
     mem_limit: 512m
     command: ["python", "manage.py", "db_worker", "--queue-name", "transactional", "--interval", "1"]
     healthcheck:
@@ -351,7 +351,7 @@ services:
         condition: service_healthy
     environment:
       RELAY_PGBOUNCER_HOST: relay-pgbouncer-prod
-    cpus: "0.2"
+    cpus: "0.1"  # idle replica; trimmed to fund scheduler 1.0 CPU within the 8 CPU non-campaign budget
     mem_limit: 512m
     command: ["python", "manage.py", "db_worker", "--queue-name", "transactional", "--interval", "1"]
     healthcheck:
@@ -593,7 +593,7 @@ services:
         condition: service_healthy
     environment:
       RELAY_PGBOUNCER_HOST: relay-pgbouncer-prod
-    cpus: "0.2"
+    cpus: "0.1"  # idle replica; trimmed to fund scheduler 1.0 CPU within the 8 CPU non-campaign budget
     mem_limit: 512m
     command: ["python", "manage.py", "db_worker", "--queue-name", "provider-events", "--interval", "1"]
     healthcheck:
@@ -615,7 +615,7 @@ services:
         condition: service_healthy
     environment:
       RELAY_PGBOUNCER_HOST: relay-pgbouncer-prod
-    cpus: "0.2"
+    cpus: "0.1"  # idle replica; trimmed to fund scheduler 1.0 CPU within the 8 CPU non-campaign budget
     mem_limit: 512m
     command: ["python", "manage.py", "db_worker", "--queue-name", "provider-events", "--interval", "1"]
     healthcheck:
