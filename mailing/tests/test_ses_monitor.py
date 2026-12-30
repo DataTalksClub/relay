@@ -556,6 +556,51 @@ def test_outcome_gap_delay_without_expiration_uses_retry_window(client_obj, cont
     assert recent.pk not in alert["message_ids"]
 
 
+@pytest.mark.django_db
+def test_outcome_gap_excludes_rfc2606_invalid_recipients(client_obj, contact_obj, template_obj):
+    """Non-routable RFC 2606 .invalid sinks (e.g. dev@example.invalid) must not page."""
+    now = timezone.now()
+    invalid_contact = Contact.objects.create(email="dev@example.invalid")
+    invalid_msg = TransactionalMessage.objects.create(
+        client=client_obj,
+        contact=invalid_contact,
+        template=template_obj,
+        email="dev@example.invalid",
+        template_key="welcome",
+        status=TransactionalMessageStatus.SENT,
+        ses_message_id="010001a2c5d66c11-12009a5e-211b-459e-b048-0d3077f6e8ea-000000",
+        sent_at=now - timedelta(hours=3),
+    )
+    upper_invalid_msg = TransactionalMessage.objects.create(
+        client=client_obj,
+        contact=invalid_contact,
+        template=template_obj,
+        email="DEV@SUB.INVALID",
+        template_key="welcome",
+        status=TransactionalMessageStatus.SENT,
+        ses_message_id="010001a2c5d67187-781ea523-4d44-45a7-80e2-3e0d06bb31c5-000000",
+        sent_at=now - timedelta(hours=3),
+    )
+    assert check_ses_outcome_gap(now, threshold=1) is None
+
+    routable_msg = TransactionalMessage.objects.create(
+        client=client_obj,
+        contact=contact_obj,
+        template=template_obj,
+        email="user@example.com",
+        template_key="welcome",
+        status=TransactionalMessageStatus.SENT,
+        ses_message_id="010201a2c5d69999-real-recipient-000000",
+        sent_at=now - timedelta(hours=3),
+    )
+    alert = check_ses_outcome_gap(now, threshold=1)
+    assert alert is not None
+    assert alert["count"] == 1
+    assert alert["message_ids"] == [routable_msg.pk]
+    assert invalid_msg.pk not in alert["message_ids"]
+    assert upper_invalid_msg.pk not in alert["message_ids"]
+
+
 SNS_TOPIC = 'arn:aws:sns:eu-west-1:123:relay-production-ses-events'
 
 

@@ -188,6 +188,10 @@ Relay guards against unconfirmed SES deliveries and dropped event notifications:
    An unexpired `ses.delivery_delay` audit suppresses the gap for that send until
    its `expiration_time` (fallback: 14h from the audit); after expiry with still no
    terminal event, the gap pages again.
+   RFC 2606 `.invalid` recipients (such as `dev@example.invalid`) are excluded
+   from `ses_outcome_gap`: SES cannot route `.invalid` domains and retries them
+   for 14 hours before emitting a transient `4.4.7` expiry bounce, and sandbox
+   SES does not emit `DeliveryDelay` notifications to suppress the 2-hour check.
 2. **SNS ingress vs. Relay Persisted Gap**: Over a rolling 30-minute window ending
    two minutes ago (minute-aligned), exact SNS IDs from durable
    `mailing.tasks.process_ses_webhook_event` ingress receipts are checked against

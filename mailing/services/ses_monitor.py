@@ -123,6 +123,10 @@ def unreported_ses_outcomes(now, lookback_days):
             delivered_at__isnull=True,
         )
         .exclude(ses_message_id="")
+        # RFC 2606 .invalid recipients are non-routable test sinks: SES retries
+        # them for ~14h before a transient 4.4.7 expiry bounce, and sandbox SES
+        # does not emit DeliveryDelay audits to suppress the 2h check.
+        .exclude(Q(email__iendswith=".invalid") | Q(email__iendswith="@invalid"))
         .exclude(events__event_type__in=[EmailEventType.DELIVERED, EmailEventType.BOUNCE, EmailEventType.COMPLAINT])
         .filter(~Exists(reported))
         .order_by("pk")
