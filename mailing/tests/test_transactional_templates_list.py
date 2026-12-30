@@ -1,7 +1,11 @@
 import pytest
 from django.urls import reverse
 
-from mailing.models import Client, EmailTemplate, Organization
+from mailing.models import Client, EmailTemplate, EmailTemplateVersion, Organization
+from mailing.services.api import (
+    get_transactional_template_for_client,
+    list_transactional_templates_for_client,
+)
 from mailing.services.auth import create_client_api_key
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -192,3 +196,60 @@ def test_versions_list_includes_template_key_for_catalog_client(client, api_clie
     assert len(body["versions"]) == 1
     assert body["versions"][0]["template_key"] == template.key
     assert body["versions"][0]["version"] == 1
+
+
+def test_templates_list_avoids_n_plus_one_queries(
+    client, api_client_record, django_assert_num_queries, django_assert_max_num_queries
+):
+    for index in range(10):
+        tpl = EmailTemplate.objects.create(
+            client=api_client_record,
+            key=f"tpl-{index:02d}",
+            name=f"Template {index}",
+            subject=f"Subject {index}",
+            html_body=f"<p>Body {index}</p>",
+        )
+        if index % 2 == 0:
+            for version in (1, 2, 3):
+                EmailTemplateVersion.objects.create(
+                    template=tpl,
+                    version=version,
+                    subject=tpl.subject,
+                    html_body=tpl.html_body,
+                )
+
+    # Service layer executes exactly 1 SQL query regardless of template/version count.
+    with django_assert_num_queries(1):
+        service_payload = list_transactional_templates_for_client(api_client_record)
+    assert len(service_payload["templates"]) == 10
+
+    with django_assert_num_queries(1):
+        detail_payload = get_transactional_template_for_client("tpl-00", api_client_record)
+    assert detail_payload["latest_version"] == 3
+    assert detail_payload["client"] == api_client_record.slug
+
+    # Warm API key usage + transactional-monitor minute counter.
+    warmup = client.get(list_url(), **auth_headers())
+    assert warmup.status_code == 200
+
+    # End-to-end HTTP budget stays constant (auth + 1 template query + transactional monitor minute counter)
+    # instead of scaling O(N) with 10 templates / 15 versions.
+    with django_assert_max_num_queries(5):
+        response = client.get(list_url(), **auth_headers())
+
+    assert response.status_code == 200
+    templates = response.json()["templates"]
+    assert len(templates) == 10
+    assert [item["latest_version"] for item in templates] == [
+        3 if idx % 2 == 0 else None for idx in range(10)
+    ]
+    assert all(item["client"] == api_client_record.slug for item in templates)
+
+    with django_assert_max_num_queries(5):
+        detail = client.get(
+            reverse("mailing:api_transactional_template", args=["tpl-00"]),
+            **auth_headers(),
+        )
+    assert detail.status_code == 200
+    assert detail.json()["latest_version"] == 3
+    assert detail.json()["client"] == api_client_record.slug

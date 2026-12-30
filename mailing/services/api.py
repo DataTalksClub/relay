@@ -8,7 +8,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email, validate_slug
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Max, Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -79,7 +79,10 @@ class ScopedRequest:
 
 
 def template_payload(template):
-    latest_version = template.versions.order_by("-version").values_list("version", flat=True).first()
+    if hasattr(template, "_latest_version"):
+        latest_version = template._latest_version
+    else:
+        latest_version = template.versions.order_by("-version").values_list("version", flat=True).first()
     return {
         "key": template.key,
         "client": template.client.slug,
@@ -1087,22 +1090,35 @@ def validate_transactional_template_payload(data, template_key):
 
 
 def get_transactional_template_for_client(template_key, authenticated_client):
-    template = EmailTemplate.objects.filter(
-        client=authenticated_client,
-        key=template_key,
-        is_transactional=True,
-    ).first()
+    template = (
+        EmailTemplate.objects.filter(
+            client=authenticated_client,
+            key=template_key,
+            is_transactional=True,
+        )
+        .annotate(_latest_version=Max("versions__version"))
+        .first()
+    )
     if template is None:
         raise ApiValidationError({"template_key": "not_found"}, status_code=404)
+    template.client = authenticated_client
     return template_payload(template)
 
 
 def list_transactional_templates_for_client(authenticated_client):
-    templates = EmailTemplate.objects.filter(
-        client=authenticated_client,
-        is_transactional=True,
-    ).order_by("key")
-    return {"templates": [template_payload(template) for template in templates]}
+    templates = (
+        EmailTemplate.objects.filter(
+            client=authenticated_client,
+            is_transactional=True,
+        )
+        .annotate(_latest_version=Max("versions__version"))
+        .order_by("key")
+    )
+    items = []
+    for template in templates:
+        template.client = authenticated_client
+        items.append(template_payload(template))
+    return {"templates": items}
 
 
 @transaction.atomic
