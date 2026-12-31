@@ -92,6 +92,24 @@ not queried, so failed/stuck delivery counts for client 6 are not
 independently verified here. Run the `acceptance_gap` payload's
 `requests_in_gap` / `errors_in_gap` check if it pages again after the deploy.
 
+Client 6 paged again on 2026-12-31T03:35:21Z with `gap_minutes: 90`,
+`expected_hour_count: 2`, `threshold_minutes: 90`, `baseline_count: 460`.
+Prod DB on contabo-b (read at 03:41Z, still on image
+`20261218-063330-ad251c9`): last acceptance before the alert was
+2026-12-31T02:05:02Z (`sent`, template `cli-message`), zero API requests
+and zero errors since that acceptance, 7-day status 352 sent / 60 bounced /
+48 duplicate-blocked with 0 failed, and no queued/sending messages for any
+client; 52 messages for other clients were accepted in the same gap
+window. The reference hour 2026-12-24 04:00 Europe/Berlin had only the
+03:45Z and 03:55Z sends, so the old `ceil(180/2)=90m` threshold fires on a
+routine overnight gap for this hourly cron (trailing-7-day gaps: p98
+84.2m, max 157.9m). On main the adaptive floor lifts the threshold to
+127m (`1.5 x` p98), so the 90m gap stays silent;
+`test_client6_90m_gap_with_two_expected_does_not_page` replays the exact
+prod inter-arrival gaps: it fails on `ad251c9` and passes on main. The
+alert stops once main is promoted to production (a manual, human-approved
+step); the prod deploy-dev run for current main was still pending.
+
 Client 4 (aisl-website) is event-driven by site signups. On 2026-12-22
 20:26:37Z it paged `acceptance_gap` with `gap_minutes: 180`,
 `expected_hour_count: 1`, `threshold_minutes: 180`. Prod DB on contabo-b (read

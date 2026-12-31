@@ -187,3 +187,63 @@ def test_sparse_evening_180m_gap_with_one_expected_does_not_page(client_record):
     assert len(alerts) == 1
     assert alerts[0]["kind"] == "acceptance_gap"
     assert alerts[0]["threshold_minutes"] > 180
+
+
+# Exact inter-arrival gaps (minutes, rounded) for client 6 (Hetzner Maintenance)
+# prod acceptances 2026-12-24T03:45Z..2026-12-31T02:05Z, read from the prod DB
+# on contabo-b: 460 messages in the trailing 7 days at the alert, p98 gap 84.2m,
+# routine gaps up to 157.9m. Rounding to minutes shifts the last acceptance
+# from 02:05:02Z to 02:01:01Z; the gap at the alert is then 94m instead of 90m.
+CLIENT6_GAP_MINUTES_2026_12_24_TO_31 = [
+    10, 50, 60, 0, 60, 60, 10, 50, 60, 0, 60, 60, 10, 50, 60, 0, 60, 59, 1, 3, 7, 6, 0, 0, 0, 0, 0, 0,
+    0, 0, 5, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0, 0, 0, 0,
+    0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 60, 0, 60, 60, 10, 50, 16, 15, 30, 0, 60, 60, 10, 50,
+    60, 0, 45, 0, 2, 9, 4, 54, 5, 5, 5, 55, 51, 0, 4, 5, 1, 0, 59, 60, 10, 50, 55, 5, 60, 56, 4, 6,
+    4, 35, 15, 45, 10, 0, 5, 40, 20, 60, 10, 50, 55, 5, 60, 60, 10, 0, 50, 55, 5, 60, 60, 10, 50,
+    55, 5, 10, 50, 60, 10, 50, 55, 5, 60, 60, 10, 15, 35, 60, 0, 60, 6, 10, 44, 10, 50, 60, 0, 25,
+    35, 60, 15, 45, 60, 5, 60, 60, 10, 25, 30, 50, 15, 56, 4, 11, 49, 0, 60, 45, 15, 60, 60, 0, 60,
+    10, 35, 15, 6, 10, 30, 10, 4, 60, 0, 60, 45, 15, 60, 25, 35, 0, 60, 45, 15, 60, 60, 0, 60, 26,
+    19, 15, 60, 60, 0, 60, 45, 15, 60, 40, 20, 0, 65, 40, 20, 60, 60, 0, 60, 40, 10, 10, 60, 60, 0,
+    60, 40, 20, 60, 60, 0, 5, 30, 5, 20, 10, 5, 25, 20, 25, 5, 30, 50, 5, 5, 0, 60, 40, 20, 60, 60,
+    0, 60, 40, 20, 60, 50, 5, 5, 2, 58, 40, 11, 9, 5, 0, 55, 60, 4, 56, 13, 1, 26, 20, 65, 57, 3,
+    25, 5, 30, 5, 5, 5, 10, 10, 0, 5, 20, 60, 59, 1, 34, 0, 25, 0, 1, 1, 0, 3, 6, 10, 3, 1, 21, 0,
+    2, 15, 1, 1, 2, 1, 1, 12, 0, 15, 0, 3, 11, 6, 3, 3, 2, 0, 3, 1, 3, 1, 4, 0, 8, 4, 0, 0, 1, 2, 7,
+    0, 8, 1, 3, 1, 12, 10, 0, 7, 2, 31, 10, 39, 157, 83, 158, 81, 1, 5, 20, 1, 44, 0, 0, 1, 84, 2,
+    3, 85, 55, 5, 25, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 60, 93, 41, 10, 40,
+    10, 51, 34, 10, 22, 3, 20, 137, 0, 1, 0, 13, 53, 34, 1, 151, 88, 150, 90
+]
+
+
+def test_client6_90m_gap_with_two_expected_does_not_page(client_record):
+    # Replay of 2026-12-31T03:35:21Z client 6 alert on ad251c9:
+    # expected_hour_count=2 (2026-12-24 04:00 Europe/Berlin, sends at
+    # 03:45Z/03:55Z), threshold 90m = ceil(180/2), gap 90m since 02:05:02Z.
+    # Prod DB at 03:41Z: last acceptance 02:05:02Z `sent`, 0 failed and
+    # 0 queued/sending in 7 days, 0 API requests/errors since the last
+    # acceptance, and 52 acceptances for other clients in the gap window:
+    # the hourly cron caller simply sent nothing. On main the adaptive
+    # p98 floor lifts the threshold to 127m (1.5 x 84.2m), so 90m stays silent.
+    contact = Contact.objects.create(email="client6@example.invalid")
+    template = EmailTemplate.objects.create(client=client_record, key="cli-message", name="CLI", subject="Hi")
+    timestamps = [datetime(2026, 12, 24, 3, 45, 1, tzinfo=UTC)]
+    for gap_minutes in CLIENT6_GAP_MINUTES_2026_12_24_TO_31:
+        timestamps.append(timestamps[-1] + timedelta(minutes=gap_minutes))
+    created = TransactionalMessage.objects.bulk_create([
+        TransactionalMessage(
+            client=client_record, contact=contact, email=contact.email,
+            template=template, template_key=template.key, subject="Hi",
+        )
+        for _ in timestamps
+    ])
+    for message, ts in zip(created, timestamps, strict=True):
+        TransactionalMessage.objects.filter(pk=message.pk).update(created_at=ts)
+
+    now = datetime(2026, 12, 31, 3, 35, 21, tzinfo=UTC)
+    assert monitor.client_alerts(client_record, now) == []
+
+    # A genuine silence past the adaptive floor still pages.
+    alerts = monitor.client_alerts(client_record, timestamps[-1] + timedelta(minutes=181))
+    assert len(alerts) == 1
+    assert alerts[0]["kind"] == "acceptance_gap"
+    assert alerts[0]["threshold_minutes"] > 90
