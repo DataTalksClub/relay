@@ -107,8 +107,13 @@ routine overnight gap for this hourly cron (trailing-7-day gaps: p98
 127m (`1.5 x` p98), so the 90m gap stays silent;
 `test_client6_90m_gap_with_two_expected_does_not_page` replays the exact
 prod inter-arrival gaps: it fails on `ad251c9` and passes on main. The
-alert stops once main is promoted to production (a manual, human-approved
-step); the prod deploy-dev run for current main was still pending.
+incident resolved live on prod at 04:40:03Z, when the next acceptance
+(`sent`, 155m after the previous one) cleared the monitor state; a
+minute-by-minute replay of main's logic over the whole 02:05Z-04:40Z gap
+never pages (04:00 Berlin hour: threshold 127m; 05:00 Berlin hour:
+`expected_hour_count=1`, threshold 180m). The alert stops recurring once
+main is promoted to production (a manual, human-approved step); the
+deploy-dev run for current main was still pending.
 
 Client 4 (aisl-website) is event-driven by site signups. On 2026-12-22
 20:26:37Z it paged `acceptance_gap` with `gap_minutes: 180`,

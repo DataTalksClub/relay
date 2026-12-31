@@ -242,6 +242,11 @@ def test_client6_90m_gap_with_two_expected_does_not_page(client_record):
     now = datetime(2026, 12, 31, 3, 35, 21, tzinfo=UTC)
     assert monitor.client_alerts(client_record, now) == []
 
+    # The full prod gap lasted 155m (next acceptance 04:40:03Z, `sent`):
+    # still silent on main, where the 05:00 Berlin hour has
+    # expected_hour_count=1 and a 180m threshold.
+    assert monitor.client_alerts(client_record, timestamps[-1] + timedelta(minutes=155)) == []
+
     # A genuine silence past the adaptive floor still pages.
     alerts = monitor.client_alerts(client_record, timestamps[-1] + timedelta(minutes=181))
     assert len(alerts) == 1
