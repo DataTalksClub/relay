@@ -76,6 +76,27 @@ in `/var/log/coolify-healthcheck.log` on contabo-b has a matching acceptance.
 Then the gap is expected. It resolves on the client's next accepted message,
 usually the next digest.
 
+Client 7 (`contabo-monitors`) paged again on 2026-12-31T18:56:10Z with
+`gap_minutes: 60`, `expected_hour_count: 3`, `threshold_minutes: 60`,
+`baseline_count: 231`. Prod DB on contabo-b (read at 18:57Z, still on image
+`20261218-063330-ad251c9` with `RELAY_TRANSACTIONAL_MONITOR_CLIENTS={}`): last
+acceptance before the alert was 2026-12-31T17:56:02Z (`sent`, template
+`cli-message`), zero API requests and zero errors since that acceptance, 7-day
+status 231/231 `sent` with 0 failed/bounced/queued/sending, 51 messages for
+other clients accepted during 17:56Z-18:56Z, healthy SES/SQS ingress
+reconciliation in scheduler logs, and `ALL_OK` with zero `ALERT`/`FAIL` lines
+in `/var/log/coolify-healthcheck.log`. The reference hour 2026-12-24 19:00
+Europe/Berlin had 3 sends (18:05Z, 18:25Z, 18:30Z), so deployed `ad251c9`
+computed `ceil(180/3)=60m` and fired on a normal quiet hour (trailing-7-day
+gaps: p50 30.15m, p95 105.02m, p98 145.16m, max 860.24m). On main, both the
+90m sparse-hour floor (`6ca397a`) and the adaptive p98 floor (`07f807c`,
+`ceil(1.5 x 145.16) = 218m`) keep this 60m gap silent;
+`test_client7_60m_gap_with_three_expected_does_not_page` replays the exact
+prod inter-arrival gaps. Prod also supports opting client 7 out via
+`RELAY_TRANSACTIONAL_MONITOR_CLIENTS={"7":{"acceptance_gap":false}}`. The
+alert stops recurring once main is promoted to production (gated on the manual
+production deploy approval).
+
 Client 6 (Hetzner Maintenance) is an hourly cron sender, not event-driven. On
 2026-12-22 13:00Z it paged `acceptance_gap` with `gap_minutes: 40`,
 `expected_hour_count: 7`, `threshold_minutes: 26`. That is a normal gap for an

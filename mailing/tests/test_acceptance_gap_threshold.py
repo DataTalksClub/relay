@@ -252,3 +252,62 @@ def test_client6_90m_gap_with_two_expected_does_not_page(client_record):
     assert len(alerts) == 1
     assert alerts[0]["kind"] == "acceptance_gap"
     assert alerts[0]["threshold_minutes"] > 90
+
+
+# Exact inter-arrival gaps (minutes, rounded) for client 7 (Contabo Monitors)
+# prod acceptances 2026-12-24T19:45:23Z..2026-12-31T17:56:02Z, read from the
+# prod DB on contabo-b: 231 messages in the trailing 7 days at the alert,
+# p98 gap 145.16m, max gap 860.24m.
+CLIENT7_GAP_MINUTES_2026_12_24_TO_31 = [
+    40, 15, 0, 110, 40, 35, 10, 30, 60, 20, 30, 40, 25, 15, 25, 25, 60, 60, 50, 80, 5, 25, 5, 90,
+    10, 85, 30, 70, 25, 90, 30, 50, 25, 40, 5, 105, 30, 45, 30, 145, 10, 65, 10, 25, 35, 40, 60,
+    35, 20, 5, 55, 15, 45, 15, 45, 10, 35, 50, 30, 40, 50, 5, 25, 15, 130, 55, 30, 15, 60, 30, 35,
+    25, 60, 20, 35, 5, 60, 40, 15, 5, 20, 10, 0, 45, 45, 60, 35, 60, 40, 30, 20, 95, 35, 60, 5,
+    30, 10, 30, 20, 25, 20, 25, 20, 90, 25, 20, 5, 106, 50, 40, 10, 5, 10, 46, 10, 40, 15, 20, 5,
+    50, 5, 115, 30, 85, 20, 65, 20, 35, 25, 25, 30, 15, 5, 350, 30, 65, 65, 60, 60, 60, 60, 60,
+    60, 60, 65, 60, 60, 60, 60, 60, 65, 60, 60, 66, 60, 65, 65, 60, 60, 60, 39, 0, 15, 13, 35, 12,
+    14, 3, 7, 37, 4, 8, 118, 30, 65, 60, 60, 60, 65, 65, 60, 65, 65, 60, 10, 184, 0, 0, 10, 0, 67,
+    3, 10, 126, 0, 19, 80, 30, 15, 0, 10, 1, 1, 8, 5, 0, 60, 30, 15, 40, 7, 2, 1, 5, 0, 0, 5, 61,
+    35, 10, 860, 35, 10, 395, 11, 3, 13, 4, 82, 3,
+]
+
+
+def test_client7_60m_gap_with_three_expected_does_not_page(client_record):
+    # Replay of 2026-12-31T18:56:10Z client 7 (Contabo Monitors) alert on ad251c9:
+    # expected_hour_count=3 (2026-12-24 19:00 Europe/Berlin: 18:05Z, 18:25Z, 18:30Z),
+    # threshold 60m = ceil(180/3), gap 60m since 17:56:02Z.
+    # Prod DB at 18:57Z: 231/231 sent in trailing 7d, 0 failed/queued/sending,
+    # 0 API requests/errors since 17:56Z, 51 other-client acceptances in the gap,
+    # and ALL_OK in /var/log/coolify-healthcheck.log. On main the 90m sparse floor
+    # (6ca397a) and 218m adaptive p98 floor (07f807c, 1.5 x 145.16m) both keep
+    # this 60m quiet period silent.
+    contact = Contact.objects.create(email="client7@example.invalid")
+    template = EmailTemplate.objects.create(client=client_record, key="cli-message", name="CLI", subject="Hi")
+    timestamps = [
+        datetime(2026, 12, 24, 18, 5, 19, tzinfo=UTC),
+        datetime(2026, 12, 24, 18, 25, 33, tzinfo=UTC),
+        datetime(2026, 12, 24, 18, 30, 34, tzinfo=UTC),
+        datetime(2026, 12, 24, 19, 45, 23, tzinfo=UTC),
+    ]
+    for gap_minutes in CLIENT7_GAP_MINUTES_2026_12_24_TO_31:
+        timestamps.append(timestamps[-1] + timedelta(minutes=gap_minutes))
+    created = TransactionalMessage.objects.bulk_create([
+        TransactionalMessage(
+            client=client_record, contact=contact, email=contact.email,
+            template=template, template_key=template.key, subject="Hi",
+        )
+        for _ in timestamps
+    ])
+    for message, ts in zip(created, timestamps, strict=True):
+        TransactionalMessage.objects.filter(pk=message.pk).update(created_at=ts)
+
+    now = datetime(2026, 12, 31, 18, 56, 10, tzinfo=UTC)
+    assert monitor.client_alerts(client_record, now) == []
+
+    # A genuine silence past the 218m adaptive p98 floor in an active reference
+    # hour (2026-12-24 22:30Z -> 2026-12-31 22:35Z) still pages.
+    later = datetime(2026, 12, 31, 22, 35, 0, tzinfo=UTC)
+    alerts = monitor.client_alerts(client_record, later)
+    assert len(alerts) == 1
+    assert alerts[0]["kind"] == "acceptance_gap"
+    assert alerts[0]["threshold_minutes"] >= 218
