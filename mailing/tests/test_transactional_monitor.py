@@ -127,8 +127,11 @@ def test_sparse_same_hour_rate_uses_longer_gap_threshold(client_record):
     now = last + timedelta(minutes=80)
     seed_expected_hour(client_record, now, count=2)
     assert monitor.client_alerts(client_record, now) == []
-    alerts = monitor.client_alerts(client_record, now + timedelta(minutes=12))
-    assert alerts[0]["threshold_minutes"] == 90
+    assert monitor.client_alerts(client_record, now + timedelta(minutes=12)) == []
+    outage_at = last + timedelta(minutes=181)
+    seed_expected_hour(client_record, outage_at, count=2)
+    alerts = monitor.client_alerts(client_record, outage_at)
+    assert alerts[0]["threshold_minutes"] == 180
     assert alerts[0]["gap_minutes"] > alerts[0]["threshold_minutes"]
     assert monitor.check_transactional_health(now=now, force=True) == []
 

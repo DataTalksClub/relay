@@ -47,8 +47,8 @@ the queued-age monitor reports the unresolved message for operator recovery.
 `run_relay_scheduler` also checks transactional acceptance every 15 seconds. A
 client with at least 70 acceptances in the trailing seven days (10/day) pages
 when its latest acceptance exceeds three expected inter-arrival periods from the
-matching hour seven days earlier, with rate-tiered floors (`90` minutes for
-`<12/hr`, `45` minutes for `12..59/hr`, `15` minutes for `>=60/hr`) and an
+matching hour seven days earlier, with rate-tiered floors (`180` minutes for
+`<=2/hr`, `90` minutes for `3..11/hr`, `45` minutes for `12..59/hr`, `15` minutes for `>=60/hr`) and an
 adaptive floor of `1.5x` the client's 98th-percentile inter-arrival gap over
 the trailing seven days so routine overnight silence on bursty websites does
 not page. All hours are active by
@@ -135,6 +135,15 @@ never pages (04:00 Berlin hour: threshold 127m; 05:00 Berlin hour:
 `expected_hour_count=1`, threshold 180m). The alert stops recurring once
 main is promoted to production (a manual, human-approved step); the
 deploy-dev run for current main was still pending.
+
+Client 6 paged on 2027-01-01T16:00:22Z with `gap_minutes: 105`,
+`expected_hour_count: 2`, `threshold_minutes: 90`, `baseline_count: 340`.
+Production still ran `ad251c9`, which has only `ceil(180/2)=90m`. The 90m
+floor then on main would also fire at 105m unless the adaptive p98 floor
+happened to exceed it, so hours with `<=2` expected sends now have a 180m
+floor. Hours with 3 or more keep their previous thresholds. The trade-off:
+a real stoppage during a sparse hour pages after 3h, not 90m. Production
+history was not queried for this incident.
 
 Client 4 (aisl-website) is event-driven by site signups. On 2026-12-22
 20:26:37Z it paged `acceptance_gap` with `gap_minutes: 180`,

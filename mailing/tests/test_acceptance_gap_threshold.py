@@ -311,3 +311,38 @@ def test_client7_60m_gap_with_three_expected_does_not_page(client_record):
     assert len(alerts) == 1
     assert alerts[0]["kind"] == "acceptance_gap"
     assert alerts[0]["threshold_minutes"] >= 218
+
+
+@pytest.mark.parametrize(("expected", "gap", "threshold"), [
+    (1, 105, None), (2, 105, None), (2, 120, None), (2, 181, 180), (3, 105, 90),
+])
+def test_sparse_hour_floor_tolerates_quiet_window_but_pages_outage(client_record, expected, gap, threshold):
+    # Shape of the 2027-01-01T16:00:22Z client 6 alert: baseline 340, expected 2,
+    # gap 105m, with a dense history so the adaptive p98 floor does not help.
+    alert_at = datetime(2027, 1, 1, 16, 0, 22, tzinfo=UTC)
+    last = alert_at - timedelta(minutes=105)
+    now = last + timedelta(minutes=gap)
+    reference = now.replace(minute=30, second=0, microsecond=0) - timedelta(days=7)
+    timestamps = [reference] * expected + [last - timedelta(days=1)] * (339 - expected) + [last]
+    contact = Contact.objects.create(email="sparse@example.invalid")
+    template = EmailTemplate.objects.create(client=client_record, key="cli-message", name="CLI", subject="Hi")
+    created = TransactionalMessage.objects.bulk_create([
+        TransactionalMessage(
+            client=client_record, contact=contact, email=contact.email,
+            template=template, template_key=template.key, subject="Hi",
+        )
+        for _ in timestamps
+    ])
+    for message, ts in zip(created, timestamps, strict=True):
+        TransactionalMessage.objects.filter(pk=message.pk).update(created_at=ts)
+
+    alerts = monitor.client_alerts(client_record, now)
+
+    if threshold is None:
+        assert alerts == []
+    else:
+        assert [alert["kind"] for alert in alerts] == ["acceptance_gap"]
+        assert alerts[0]["threshold_minutes"] == threshold
+        assert alerts[0]["expected_hour_count"] == expected
+        assert alerts[0]["baseline_count"] == 340
+        assert alerts[0]["gap_minutes"] == gap

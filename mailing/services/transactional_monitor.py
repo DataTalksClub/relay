@@ -55,10 +55,13 @@ def acceptance_gap(client, now, policy):
         return None
 
     # Allow three expected inter-arrival periods with rate-tiered floors:
-    # - <12/hr: 90m floor (sparse hours and hourly crons routinely see 60-65m gaps)
+    # - <=2/hr: 180m floor (low-volume callers routinely go quiet for 1-2h)
+    # - 3..11/hr: 90m floor (hourly crons routinely see 60-65m gaps)
     # - 12..59/hr: 45m floor (moderate/quiet-hour bursts routinely see 15-31m gaps)
     # - >=60/hr: 15m floor (sustained >=1/min traffic)
-    if expected_count < 12:
+    if expected_count <= 2:
+        floor_minutes = 180
+    elif expected_count < 12:
         floor_minutes = 90
     elif expected_count < 60:
         floor_minutes = 45
