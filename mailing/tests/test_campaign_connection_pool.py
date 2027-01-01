@@ -1,5 +1,6 @@
 """Bound PostgreSQL sockets independently of in-flight SES requests."""
 
+import os
 import threading
 from unittest.mock import Mock
 
@@ -10,6 +11,7 @@ from django.test import override_settings
 from mailing.db_pool import release_pooled_connection
 from mailing.services import campaign_sender as sender
 from mailing.tests.test_campaign_send_throughput import _campaign_with_recipients, _SlowSes
+from tests.test_runtime_settings import _run_settings
 
 
 def test_pooled_concurrency_is_bounded_at_32(settings, monkeypatch):
@@ -85,3 +87,31 @@ def test_send_gate_releases_pooled_connection(monkeypatch):
     gate = sender._send_gate(1)
     assert gate.status == "sending"
     assert released == [True]
+
+
+@pytest.mark.skipif(
+    not os.environ.get("DATABASE_URL", "").startswith("postgres"),
+    reason="run with PostgreSQL DATABASE_URL and nothing listening on 127.0.0.1:6432",
+)
+def test_web_serves_queries_from_postgres_while_the_pooler_is_down():
+    result = _run_settings(
+        {
+            "DATABASE_URL": os.environ.get("DATABASE_URL", ""),
+            "RELAY_PGBOUNCER_HOST": "127.0.0.1",
+            "RELAY_PGBOUNCER_DATABASE": "relay_web",
+            "RELAY_WEB_DB_LOCK_TIMEOUT_MS": "2000",
+            "RELAY_WEB_DB_STATEMENT_TIMEOUT_MS": "15000",
+        },
+        """
+import os
+import django
+os.environ['DJANGO_SETTINGS_MODULE'] = 'relay.settings'
+django.setup()
+from django.db import connection
+cursor = connection.cursor()
+cursor.execute("SELECT current_setting('lock_timeout'), current_setting('statement_timeout')")
+assert cursor.fetchone() == ('2s', '15s')
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "relay_pgbouncer_unreachable_using_direct_database" in result.stderr

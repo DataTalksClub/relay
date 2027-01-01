@@ -637,6 +637,16 @@ disables automatic preparation and named cursors on the pooled path.
 Administrative migration commands take session advisory locks on the direct
 connection. Keep session-specific SQL out of pooled runtime code.
 
+A service deploy recreates `relay-pgbouncer-prod` while the public rolling web
+keeps serving. On 2027-01-01 the pooler was away from 17:30:24Z to 17:31:15Z
+and the web answered 503 `database_unavailable` (11 requests, including
+`/api/transactional/send` and `/api/tasks`). The web pool (`relay_web`) now
+connects directly to PostgreSQL, with the same lock and statement timeouts,
+while the pooler refuses connections, and returns to it within 60 seconds. It
+logs `relay_pgbouncer_unreachable_using_direct_database`. Workers have no
+fallback; they restart in the same deploy. The fallback protects a deploy only
+when the web release already serving includes it.
+
 The connection monitor samples the shared instance in observation mode.
 Use `python manage.py monitor_postgres_connections --once` to print its live
 count. The production release workflow uses that command for every sample.

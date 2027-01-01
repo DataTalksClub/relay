@@ -319,17 +319,45 @@ if DATABASES["default"]["ENGINE"].endswith("postgresql"):
         "keepalives_count": 3,
     } | DATABASES["default"]["OPTIONS"]
     _pgbouncer_host = os.environ.get("RELAY_PGBOUNCER_HOST")
+    # Web processes only (set by gunicorn.conf.py): a request never waits more
+    # than this on a row lock. It fails loudly instead of pinning a thread
+    # until every worker is busy and the proxy serves 503 (2026-11-09).
+    _web_timeout_options = " ".join(
+        f"-c {name}={value}"
+        for name, value in (
+            ("lock_timeout", int(os.environ.get("RELAY_WEB_DB_LOCK_TIMEOUT_MS", "0") or 0)),
+            ("statement_timeout", int(os.environ.get("RELAY_WEB_DB_STATEMENT_TIMEOUT_MS", "0") or 0)),
+        )
+        if value > 0
+    )
     if _pgbouncer_host:
         # DATABASE_URL stays direct for the deployment preflight and startup gate.
         # The two pool aliases keep web statement/lock limits off worker sessions.
+        _pool_alias = os.environ.get("RELAY_PGBOUNCER_DATABASE", "relay_workers")
+        if _pool_alias == "relay_web":
+            _direct = DATABASES["default"]
+            _direct_fallback = {
+                "host": _direct["HOST"],
+                "port": _direct["PORT"] or 5432,
+                "dbname": _direct["NAME"],
+                "sslmode": _direct["OPTIONS"].get("sslmode", "prefer"),
+            }
+            if _web_timeout_options:
+                _direct_fallback["options"] = _web_timeout_options
+            DATABASES["default"]["ENGINE"] = "relay.pooler_fallback.postgresql"
+            DATABASES["default"]["DIRECT_FALLBACK"] = _direct_fallback
         DATABASES["default"].update(
             HOST=_pgbouncer_host,
             PORT="6432",
-            NAME=os.environ.get("RELAY_PGBOUNCER_DATABASE", "relay_workers"),
+            NAME=_pool_alias,
             CONN_MAX_AGE=60,
             DISABLE_SERVER_SIDE_CURSORS=True,
         )
         DATABASES["default"]["OPTIONS"].update(prepare_threshold=None, sslmode="disable")
+    elif _web_timeout_options:
+        DATABASES["default"]["OPTIONS"]["options"] = (
+            DATABASES["default"]["OPTIONS"].get("options", "") + " " + _web_timeout_options
+        ).strip()
     # Opt in only on campaign workers. All sender threads in one process share
     # this bound (including the main worker and task heartbeat connections).
     _pool_max = int(os.environ.get("RELAY_DB_POOL_MAX_SIZE", "0"))
@@ -343,19 +371,6 @@ if DATABASES["default"]["ENGINE"].endswith("postgresql"):
             "max_idle": 30,
             "timeout": 10,
         }
-    # Web processes only (set by gunicorn.conf.py): a request never waits more
-    # than this on a row lock. It fails loudly instead of pinning a thread
-    # until every worker is busy and the proxy serves 503 (2026-11-09).
-    _web_lock_timeout_ms = int(os.environ.get("RELAY_WEB_DB_LOCK_TIMEOUT_MS", "0") or 0)
-    if _web_lock_timeout_ms > 0 and not _pgbouncer_host:
-        DATABASES["default"]["OPTIONS"]["options"] = (
-            DATABASES["default"]["OPTIONS"].get("options", "") + f" -c lock_timeout={_web_lock_timeout_ms}"
-        ).strip()
-    _web_statement_timeout_ms = int(os.environ.get("RELAY_WEB_DB_STATEMENT_TIMEOUT_MS", "0") or 0)
-    if _web_statement_timeout_ms > 0 and not _pgbouncer_host:
-        DATABASES["default"]["OPTIONS"]["options"] = (
-            DATABASES["default"]["OPTIONS"].get("options", "") + f" -c statement_timeout={_web_statement_timeout_ms}"
-        ).strip()
 
 # Long-running loops touch this after every iteration that reached the
 # database; worker_healthcheck fails when it goes stale (see mailing/db_retry.py).
