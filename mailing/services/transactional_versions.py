@@ -19,7 +19,11 @@ from django.core.validators import URLValidator
 
 from mailing.models import EmailTemplate, EmailTemplateVersion
 from mailing.services.api import ApiValidationError, isoformat
-from mailing.services.email_layouts import html_fragment_uses_layout
+from mailing.services.email_layouts import (
+    ASL_CONFIRMATION_LAYOUT_VERSIONS,
+    html_fragment_uses_layout,
+    render_with_layout,
+)
 from mailing.services.transactional_catalog import normalize_required_context
 from mailing.services.transactional_markdown import (
     email_html_to_text,
@@ -132,7 +136,7 @@ def validate_markdown_layout_context(source, context):
     return cleaned
 
 
-def markdown_plain_text(source, rendered_body, layout_context, *, sender_id=""):
+def markdown_plain_text(source, rendered_body, layout_context, *, sender_id="", asl_confirmation_button=False):
     """Append the same approved actions that the HTML layout renders."""
     if not layout_context:
         return rendered_body
@@ -141,14 +145,17 @@ def markdown_plain_text(source, rendered_body, layout_context, *, sender_id=""):
 
     layout, _ = get_layout_for_client(source.template.client, sender_id=sender_id)
     sections = [rendered_body]
+    verify_url = layout_context["verify_email_url"]
+    if asl_confirmation_button and verify_url:
+        sections.append(f"Confirm my email: {verify_url}")
     if layout is not None and layout.brand_name:
         sections.append(layout.brand_name)
     if layout_context["footer_note"]:
         sections.append(layout_context["footer_note"].strip())
-    if layout_context["verify_email_url"]:
+    if verify_url and not asl_confirmation_button:
         sections.append(
             "Your email is not verified on our platform.\n"
-            f"Verify your email: {layout_context['verify_email_url']}"
+            f"Verify your email: {verify_url}"
         )
     if layout_context["unsubscribe_url"]:
         sections.append(f"Unsubscribe from all emails: {layout_context['unsubscribe_url']}")
@@ -172,17 +179,24 @@ def render_source_message_fields(source, context, *, sender_id=""):
         rendered_body = render_template_string(source.markdown_body, context)
         body_html = render_email_markdown(rendered_body)
         layout_context = validate_markdown_layout_context(source, context)
+        client = source.template.client
+        asl_confirmation_button = (client.slug, source.template.key, source.version_number) in (
+            ASL_CONFIRMATION_LAYOUT_VERSIONS
+        )
+        html_body, _ = render_with_layout(
+            subject=subject,
+            body_html=body_html,
+            client=client,
+            sender_id=sender_id,
+            markdown_layout_context=layout_context,
+            asl_confirmation_button=asl_confirmation_button,
+        )
         return {
             "subject": subject,
-            "html_body": wrap_email_html(
-                subject,
-                body_html,
-                client=source.template.client,
-                sender_id=sender_id,
-                markdown_layout_context=layout_context,
-            ),
+            "html_body": html_body,
             "text_body": markdown_plain_text(
-                source, email_html_to_text(body_html), layout_context, sender_id=sender_id
+                source, email_html_to_text(body_html), layout_context, sender_id=sender_id,
+                asl_confirmation_button=asl_confirmation_button,
             ),
         }
     html_body = render_template_string(source.html_body, context)

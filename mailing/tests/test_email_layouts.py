@@ -7,7 +7,7 @@ import pytest
 from django.core.management import call_command
 from django.urls import reverse
 
-from mailing.models import Client, EmailLayout, EmailTemplate, Organization
+from mailing.models import Client, EmailLayout, EmailTemplate, EmailTemplateVersion, Organization
 from mailing.services.api_errors import ApiValidationError
 from mailing.services.auth import create_client_api_key
 from mailing.services.email_layouts import (
@@ -18,7 +18,11 @@ from mailing.services.email_layouts import (
     render_with_layout,
 )
 from mailing.services.transactional_markdown import wrap_email_html
-from mailing.services.transactional_versions import draft_render_source, render_source_message_fields
+from mailing.services.transactional_versions import (
+    draft_render_source,
+    preview_transactional_template,
+    render_source_message_fields,
+)
 from mailing.tests.layout_starters import publish_test_layouts, starter_layouts
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -83,6 +87,60 @@ def test_each_client_gets_own_layout_no_cross_leak(org):
     assert "AI Shipping Labs" not in html_b
     assert "Relay" not in html_a and "Relay" not in html_b
     assert layout_a.brand_name != layout_b.brand_name
+
+
+@pytest.mark.parametrize(
+    ("client_slug", "template_key", "version", "verify_url", "has_button"),
+    [
+        ("aisl-website", "campaign-broadcast", 3, "https://example.com/verify?t=test&source=mail", True),
+        ("aisl-website", "campaign-broadcast", 3, "", False),
+        ("aisl-website", "campaign-broadcast", 2, "https://example.com/verify", False),
+        ("aisl-website", "another-template", 3, "https://example.com/verify", False),
+        ("another-client", "campaign-broadcast", 3, "https://example.com/verify", False),
+    ],
+)
+def test_asl_campaign_confirmation_layout(org, client_slug, template_key, version, verify_url, has_button):
+    client, _ = make_client(org, client_slug, "AI Shipping Labs")
+    spec = starter_layouts()["aisl"]
+    EmailLayout.objects.create(
+        client=client, brand_name=spec["brand_name"], layout_html=spec["layout_html"]
+    )
+    template = EmailTemplate.objects.create(client=client, key=template_key, name="Campaign")
+    EmailTemplateVersion.objects.create(
+        template=template, version=version, subject="{{ subject }}",
+        markdown_body="{{ body_markdown }}", markdown_layout_context=True,
+    )
+    context = {
+        "subject": "Confirm your email",
+        "body_markdown": "Please confirm with the button below.",
+        "verify_email_url": verify_url,
+        "footer_note": "Sample footer",
+        "unsubscribe_url": "https://example.com/unsubscribe",
+    }
+
+    fields = preview_transactional_template(template, context, version)
+    html = fields["html_body"]
+    legacy_copy = "Your email is not verified on our platform."
+    assert "<p>Sample footer</p>" in html
+    assert '<a href="https://example.com/unsubscribe">Unsubscribe</a> from all emails' in html
+    if has_button:
+        escaped_url = verify_url.replace("&", "&amp;")
+        button_start = html.index('<table role="presentation"')
+        button_label = html.index("Confirm my email")
+        assert html.index("Please confirm with the button below.") < button_start < button_label
+        assert f'<a href="{escaped_url}"' in html[button_start:button_label]
+        assert button_label < html.index("Or open this link:") < html.index('<div class="email-footer">')
+        assert f'Or open this link: <a href="{escaped_url}" style="color:#666666;">{escaped_url}</a>' in html
+        assert html.count(f'href="{escaped_url}"') == 2
+        assert legacy_copy not in html
+        assert legacy_copy not in fields["text_body"]
+        assert f"Confirm my email: {verify_url}" in fields["text_body"]
+    else:
+        assert "Confirm my email" not in html
+        assert "Or open this link:" not in html
+        assert (legacy_copy in html) == bool(verify_url)
+        if verify_url:
+            assert f'<a href="{verify_url}">click here</a>' in html
 
 
 def test_missing_layout_fails_loudly_never_falls_back(org):

@@ -58,6 +58,43 @@ DTC_COMMON_LAYOUT_CLIENTS = ("dtc-website", "talk-leads", "dtc-courses", "dtc-ac
 # only names them so nothing moves them onto the common design by accident.
 DTC_LEGACY_LAYOUT_CLIENTS = ("dtc-newsletter", "maven", "contabo-monitors")
 
+# Published version keys are scoped to a client and template.
+ASL_CONFIRMATION_LAYOUT_VERSIONS = frozenset({("aisl-website", "campaign-broadcast", 3)})
+ASL_LEGACY_VERIFY_BLOCK = re.compile(
+    r'[ \t]*{% if verify_email_url %}\s*<p class="verify-email-cta">.*?</p>\s*{% endif %}\n?',
+    re.DOTALL,
+)
+ASL_FOOTER_START = '    <div class="email-footer">'
+ASL_CONFIRMATION_BLOCK = """    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+      <tr>
+        <td align="center" style="padding:0 32px 24px;">
+          <!--[if mso]><table role="presentation" width="320" align="center"><tr><td><![endif]-->
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"
+                 align="center" style="max-width:320px;">
+            <tr>
+              <td align="center" bgcolor="#111111" style="border-radius:6px;mso-padding-alt:14px 24px;">
+                <a href="{{ verify_email_url }}"
+                   style="display:block;padding:14px 24px;mso-padding-alt:0;background-color:#111111;border-radius:6px;color:#ffffff;font-size:16px;font-weight:bold;text-decoration:none;">Confirm my email</a>
+              </td>
+            </tr>
+          </table>
+          <!--[if mso]></td></tr></table><![endif]-->
+          <p style="margin:12px 0 0;color:#666666;font-size:13px;overflow-wrap:anywhere;">
+            Or open this link: <a href="{{ verify_email_url }}" style="color:#666666;">{{ verify_email_url }}</a>
+          </p>
+        </td>
+      </tr>
+    </table>
+"""
+
+
+def asl_confirmation_layout(layout_html):
+    """Keep the stored ASL shell and move verification out of its footer."""
+    layout_html, removed = ASL_LEGACY_VERIFY_BLOCK.subn("", layout_html)
+    if removed != 1 or layout_html.count(ASL_FOOTER_START) != 1:
+        raise ApiValidationError({"layout": "unexpected_asl_confirmation_layout"})
+    return layout_html.replace(ASL_FOOTER_START, ASL_CONFIRMATION_BLOCK + ASL_FOOTER_START, 1)
+
 
 def _is_passthrough_html(html_body):
     """True when a template body is nothing but template tags (``{{ body|safe }}``)."""
@@ -107,7 +144,10 @@ MARKDOWN_LAYOUT_CONTEXT_KEYS = (
 )
 
 
-def render_with_layout(*, client, subject, body_html, sender_id="", footer_note="", markdown_layout_context=None):
+def render_with_layout(
+    *, client, subject, body_html, sender_id="", footer_note="", markdown_layout_context=None,
+    asl_confirmation_button=False,
+):
     """Render body HTML inside the client's own layout shell.
 
     A client without an EmailLayout row fails loudly with
@@ -128,7 +168,10 @@ def render_with_layout(*, client, subject, body_html, sender_id="", footer_note=
     layout, _ = get_layout_for_client(client, sender_id=sender_id)
     if layout is None:
         raise MissingEmailLayout(getattr(client, "slug", ""))
-    template = Template(layout.layout_html)
+    layout_html = layout.layout_html
+    if asl_confirmation_button and layout_context["verify_email_url"]:
+        layout_html = asl_confirmation_layout(layout_html)
+    template = Template(layout_html)
     context = {
         "subject": subject,
         "body_html": mark_safe(body_html),  # noqa: S308 -- rendered Markdown HTML
